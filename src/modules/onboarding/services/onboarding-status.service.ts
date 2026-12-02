@@ -69,9 +69,12 @@ export class OnboardingStatusService {
     }
 
     const kycSubmission = await this.sasaPayKyc.getCurrentStatus(customerId);
+    const shouldUseDefaultRequirements =
+      applicationStatus === 'manual_kyc_required'
+      || application?.sasapay_account_status === 'AWAITING_KYC_UPLOAD';
     const requiredDocuments: string[] = kycSubmission?.requiredDocuments?.length
       ? kycSubmission.requiredDocuments
-      : application?.sasapay_account_status === 'AWAITING_KYC_UPLOAD'
+      : shouldUseDefaultRequirements
         ? ['document_front', 'document_back', 'selfie']
         : [];
     if (

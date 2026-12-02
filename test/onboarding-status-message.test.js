@@ -86,6 +86,7 @@ for (const scenario of [
     name: 'manual KYC required',
     applicationStatus: 'manual_kyc_required',
     expectedMessage: 'KYC details required',
+    expectedRequiredDocuments: ['document_front', 'document_back', 'selfie'],
   },
   {
     name: 'approved application with active wallet',
