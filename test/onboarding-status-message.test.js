@@ -87,6 +87,11 @@ for (const scenario of [
     expectedMessage: 'Wallet active',
   },
   {
+    name: 'approved application while wallet status is still pending',
+    applicationStatus: 'approved',
+    expectedMessage: 'KYC details required',
+  },
+  {
     name: 'approved application with locked wallet',
     applicationStatus: 'approved',
     walletStatus: 'locked',
@@ -169,6 +174,7 @@ test('onboarding next actions use the app workflow actions without returning nul
         application: { kyc_status: 'pending', sasapay_request_id: 'request-1' },
       },
       expected: 'verify_otp',
+      expectedMessage: 'Wallet onboarding initiated. Please verify the OTP sent to your registered phone number.',
     },
     {
       name: 'routes manual KYC to document upload instead of a stale OTP request',
@@ -325,6 +331,9 @@ test('onboarding next actions use the app workflow actions without returning nul
     await t.test(scenario.name, async () => {
       const result = await createNextActionWalletService(scenario.input).getWalletOnboardingStatus(7);
       assert.equal(result.nextAction.type, scenario.expected);
+      if (scenario.expectedMessage) {
+        assert.equal(result.message, scenario.expectedMessage);
+      }
       if (scenario.expectedApplicationStatus) {
         assert.equal(result.applicationStatus, scenario.expectedApplicationStatus);
       }
@@ -523,11 +532,10 @@ test('device onboarding keeps otpPending true without claiming an OTP was sent b
 
   assert.equal(response.message, 'KYC details required');
   assert.equal(response.data.otpPending, true);
-  assert.equal('otpReady' in response.data, false);
-  assert.equal('pendingMessage' in response.data, false);
+  assert.equal('statusMessage' in response.data, false);
 });
 
-test('device onboarding uses the OTP message only when a SasaPay request ID is ready for verification', async () => {
+test('device onboarding response message matches onboarding status when OTP verification is ready', async () => {
   const astppCustomer = {
     accountId: 31553,
     accountNumber: '254700000001',
@@ -542,7 +550,7 @@ test('device onboarding uses the OTP message only when a SasaPay request ID is r
       applicationStatus: 'pending',
       application: { sasapayRequestId: 'request-1' },
       wallet: null,
-      message: 'Pending approval',
+      message: 'Wallet onboarding initiated. Please verify the OTP sent to your registered phone number.',
       requiredDocuments: [],
       nextAction: { type: 'verify_otp' },
     },
@@ -558,9 +566,8 @@ test('device onboarding uses the OTP message only when a SasaPay request ID is r
 
   assert.equal(
     response.message,
-    'Wallet onboarding initiated. Please verify the OTP sent to 254******001.',
+    'Wallet onboarding initiated. Please verify the OTP sent to your registered phone number.',
   );
   assert.equal(response.data.otpPending, true);
-  assert.equal('otpReady' in response.data, false);
-  assert.equal('pendingMessage' in response.data, false);
+  assert.equal('statusMessage' in response.data, false);
 });

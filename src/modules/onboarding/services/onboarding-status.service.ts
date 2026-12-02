@@ -151,11 +151,15 @@ export class OnboardingStatusService {
       }
     }
 
-    const message = this.getStatusMessage(
-      applicationStatus,
-      wallet?.status,
-      requiredDocuments.length > 0,
-    );
+    const message = nextAction.type === 'verify_otp'
+      ? this.messages.get('wallets.onboarding.awaitingOtp', {
+        phoneNumber: 'your registered phone number',
+      })
+      : this.getStatusMessage(
+        applicationStatus,
+        wallet?.status,
+        requiredDocuments.length > 0,
+      );
 
     return {
       message,
@@ -187,6 +191,9 @@ export class OnboardingStatusService {
   ): string {
     if (applicationStatus === 'approved') {
       const status = walletStatus?.replace(/_/g, ' ') || 'pending';
+      if (status === 'pending') {
+        return this.messages.get('wallets.onboarding.statusMessages.kycDetailsRequired');
+      }
       return this.messages.get('wallets.onboarding.statusMessages.walletStatus', { status });
     }
 

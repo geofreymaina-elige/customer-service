@@ -175,8 +175,7 @@ export class OnboardingService {
     user: any;
     token: any;
     otpPending: boolean;
-    otpReady: boolean;
-    pendingMessage: string;
+    statusMessage: string;
   }> {
     // ASTPP is the source of truth for registration; never create a placeholder profile.
     let astppCustomer;
@@ -305,12 +304,7 @@ export class OnboardingService {
       },
       token,
       otpPending,
-      otpReady: otpPending
-        && onboardingStatus.nextAction.type === 'verify_otp'
-        && !!onboardingStatus.application?.sasapayRequestId,
-      pendingMessage: onboardingStatus.nextAction.type === 'upload_kyc_documents'
-        ? onboardingStatus.message
-        : this.messages.get('wallets.onboarding.inProgress'),
+      statusMessage: onboardingStatus.message,
     };
   }
 
