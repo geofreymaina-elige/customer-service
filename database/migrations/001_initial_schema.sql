@@ -561,3 +561,315 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     expires_at TIMESTAMPTZ NOT NULL
 );
+
+
+
+
+
+
+CREATE OR REPLACE VIEW public.saved_applications_customer_sasapay_kyc_investigation_v AS
+WITH latest_log AS (
+    SELECT DISTINCT ON (customer_application_id)
+        customer_application_id,
+        id AS log_id,
+        event_type,
+        event_timestamp,
+        policy_id,
+        required_documents,
+        submission_status,
+        sasapay_request_id,
+        sasapay_psp_status,
+        sasapay_psp_reason
+    FROM sasapay_kyc_submission_log
+    ORDER BY customer_application_id, event_timestamp DESC, id DESC
+),
+image_refs AS (
+    SELECT
+        d.customer_application_id,
+        refs.document_type,
+        NULLIF(BTRIM(refs.image_reference), '') AS image_reference
+    FROM customer_applicant_details d
+    CROSS JOIN LATERAL (
+        VALUES
+            ('document_front'::text, d.doc_front_url),
+            ('document_back'::text,  d.doc_back_url),
+            ('selfie'::text,         d.passport_photo_url)
+    ) AS refs(document_type, image_reference)
+    WHERE d.application_type IN ('primary_kyc', 'wallet_kyc', 'sasapay_kyc')
+
+    UNION ALL
+
+    SELECT
+        d.customer_application_id,
+        CASE LOWER(COALESCE(img.value->>'image_type', img.value->>'type'))
+            WHEN 'identity_document'      THEN 'document_front'
+            WHEN 'document_front'         THEN 'document_front'
+            WHEN 'identity_document_back' THEN 'document_back'
+            WHEN 'document_back'          THEN 'document_back'
+            WHEN 'passport_photo'         THEN 'selfie'
+            WHEN 'selfie'                 THEN 'selfie'
+        END AS document_type,
+        NULLIF(BTRIM(img.value->>'filename'), '') AS image_reference
+    FROM customer_applicant_details d
+    CROSS JOIN LATERAL jsonb_array_elements(
+        CASE
+            WHEN jsonb_typeof(d.images) = 'array' THEN d.images
+            ELSE '[]'::jsonb
+        END
+    ) AS img(value)
+    WHERE d.application_type IN ('primary_kyc', 'wallet_kyc', 'sasapay_kyc')
+),
+image_refs_by_type AS (
+    SELECT
+        customer_application_id,
+        document_type,
+        ARRAY_AGG(DISTINCT image_reference ORDER BY image_reference)
+            AS image_reference_values
+    FROM image_refs
+    WHERE document_type IS NOT NULL
+      AND image_reference IS NOT NULL
+    GROUP BY customer_application_id, document_type
+),
+image_summary AS (
+    SELECT
+        customer_application_id,
+        ARRAY_AGG(document_type ORDER BY document_type)
+            AS available_document_types,
+        JSONB_OBJECT_AGG(
+            document_type,
+            TO_JSONB(image_reference_values)
+        ) AS image_references_by_type
+    FROM image_refs_by_type
+    GROUP BY customer_application_id
+),
+customer_application_data AS (
+    SELECT
+        c.id AS customer_id,
+        c.uuid AS customer_uuid,
+        c.astpp_id,
+        c.phone_number,
+        c.voip_number,
+        c.first_name,
+        c.last_name,
+        c.status AS customer_status,
+        c.deleted_at,
+        c.created_at AS customer_created_at,
+        c.updated_at AS customer_updated_at,
+
+        ca.id AS customer_application_id,
+        ca.application_id AS astpp_application_id,
+        ca.application_number,
+        ca.astpp_id AS application_astpp_id,
+        CASE
+            WHEN ca.id IS NULL THEN NULL
+            ELSE ca.astpp_id IS NOT DISTINCT FROM c.astpp_id
+        END AS application_astpp_id_matches_customer,
+        ca.kyc_status,
+        ca.kyc_tier,
+        ca.sasapay_request_id AS application_sasapay_request_id,
+        ca.sasapay_account_number,
+        ca.sasapay_account_status,
+        ca.submitted_at,
+        ca.approved_at,
+        ca.rejected_at,
+        ca.rejection_reason,
+        ca.created_at AS application_created_at,
+        ca.updated_at AS application_updated_at,
+
+        p.id AS primary_kyc_detail_id,
+        w.id AS wallet_kyc_detail_id,
+        s.id AS sasapay_kyc_detail_id,
+
+        COALESCE(
+            NULLIF(w.identity_document_type, ''),
+            NULLIF(p.identity_document_type, ''),
+            NULLIF(s.identity_document_type, '')
+        ) AS identity_document_type,
+
+        s.sasapay_submission_status,
+        s.sasapay_psp_status,
+        s.sasapay_psp_reason,
+        s.sasapay_request_id AS detail_sasapay_request_id,
+        s.sasapay_submitted_at,
+        s.sasapay_result_at,
+        s.policy_id AS sasapay_policy_id,
+        s.policy_version AS sasapay_policy_version,
+        s.required_documents AS sasapay_required_documents,
+
+        ll.log_id AS latest_sasapay_log_id,
+        ll.event_type AS latest_sasapay_event,
+        ll.event_timestamp AS latest_sasapay_event_at,
+        ll.policy_id AS latest_log_policy_id,
+        ll.required_documents AS latest_log_required_documents,
+        ll.submission_status AS latest_log_submission_status,
+        ll.sasapay_psp_status AS latest_log_psp_status,
+        ll.sasapay_psp_reason AS latest_log_psp_reason,
+        ll.sasapay_request_id AS latest_log_sasapay_request_id,
+
+        COALESCE(im.available_document_types, ARRAY[]::text[])
+            AS available_document_types,
+        COALESCE(im.image_references_by_type, '{}'::jsonb)
+            AS image_references_by_type,
+
+        COALESCE(wallet_summary.wallet_count, 0) AS wallet_count,
+        COALESCE(wallet_summary.matching_wallet_count, 0)
+            AS matching_wallet_count,
+        COALESCE(wallet_summary.matching_active_wallet_count, 0)
+            AS matching_active_wallet_count,
+        COALESCE(wallet_summary.wallet_records, '[]'::jsonb)
+            AS wallet_records
+
+    FROM customers c
+    LEFT JOIN customer_applications ca
+        ON ca.customer_id = c.id
+    LEFT JOIN customer_applicant_details p
+        ON p.customer_application_id = ca.id
+       AND p.application_type = 'primary_kyc'
+    LEFT JOIN customer_applicant_details w
+        ON w.customer_application_id = ca.id
+       AND w.application_type = 'wallet_kyc'
+    LEFT JOIN customer_applicant_details s
+        ON s.customer_application_id = ca.id
+       AND s.application_type = 'sasapay_kyc'
+    LEFT JOIN latest_log ll
+        ON ll.customer_application_id = ca.id
+    LEFT JOIN image_summary im
+        ON im.customer_application_id = ca.id
+    LEFT JOIN LATERAL (
+        SELECT
+            COUNT(*) AS wallet_count,
+            COUNT(*) FILTER (
+                WHERE cw.account_number = ca.sasapay_account_number
+            ) AS matching_wallet_count,
+            COUNT(*) FILTER (
+                WHERE cw.account_number = ca.sasapay_account_number
+                  AND cw.status = 'active'
+                  AND cw.is_locked = FALSE
+            ) AS matching_active_wallet_count,
+            COALESCE(
+                JSONB_AGG(
+                    JSONB_BUILD_OBJECT(
+                        'wallet_id', cw.id,
+                        'wallet_uuid', cw.uuid,
+                        'account_number', cw.account_number,
+                        'status', cw.status,
+                        'is_locked', cw.is_locked,
+                        'lock_reason', cw.lock_reason,
+                        'locked_by', cw.locked_by,
+                        'tier_level', cw.tier_level,
+                        'created_at', cw.created_at,
+                        'updated_at', cw.updated_at,
+                        'matches_sasapay_account',
+                            cw.account_number = ca.sasapay_account_number
+                    )
+                    ORDER BY cw.id
+                ),
+                '[]'::jsonb
+            ) AS wallet_records
+        FROM customer_wallets cw
+        WHERE cw.customer_id = c.id
+    ) wallet_summary ON TRUE
+),
+core AS (
+    SELECT
+        d.*,
+        CASE UPPER(d.identity_document_type)
+            WHEN 'NATIONAL_ID' THEN 'national_id'
+            WHEN 'PASSPORT'    THEN 'passport'
+            WHEN 'ALIEN_CARD'  THEN 'alien_id'
+            ELSE LOWER(d.identity_document_type)
+        END AS local_policy_lookup_type
+    FROM customer_application_data d
+),
+policy_data AS (
+    SELECT
+        c.*,
+        submission_policy.id AS submission_policy_id,
+        submission_policy.document_type AS submission_policy_type,
+        submission_policy.version AS submission_policy_version,
+        submission_policy.required_documents
+            AS submission_policy_required_documents,
+        active_policy.id AS active_policy_id,
+        active_policy.document_type AS active_policy_type,
+        active_policy.version AS active_policy_version,
+        active_policy.required_documents
+            AS active_policy_required_documents,
+
+        CASE
+            WHEN CARDINALITY(
+                COALESCE(c.sasapay_required_documents, ARRAY[]::text[])
+            ) > 0
+                THEN c.sasapay_required_documents
+            WHEN CARDINALITY(
+                COALESCE(c.latest_log_required_documents, ARRAY[]::text[])
+            ) > 0
+                THEN c.latest_log_required_documents
+            WHEN submission_policy.id IS NOT NULL
+                THEN submission_policy.required_documents
+            WHEN active_policy.id IS NOT NULL
+                THEN active_policy.required_documents
+            ELSE ARRAY[]::text[]
+        END AS effective_required_documents,
+
+        CASE
+            WHEN CARDINALITY(
+                COALESCE(c.sasapay_required_documents, ARRAY[]::text[])
+            ) > 0
+                THEN 'sasapay_kyc_detail'
+            WHEN CARDINALITY(
+                COALESCE(c.latest_log_required_documents, ARRAY[]::text[])
+            ) > 0
+                THEN 'latest_submission_log'
+            WHEN submission_policy.id IS NOT NULL
+                THEN 'submission_policy'
+            WHEN active_policy.id IS NOT NULL
+                THEN 'active_policy'
+            ELSE 'unresolved'
+        END AS requirements_source
+
+    FROM core c
+    LEFT JOIN document_policies submission_policy
+        ON submission_policy.id = COALESCE(
+            c.sasapay_policy_id,
+            c.latest_log_policy_id
+        )
+    LEFT JOIN document_policies active_policy
+        ON active_policy.document_type = c.local_policy_lookup_type
+       AND active_policy.is_active = TRUE
+),
+evaluated AS (
+    SELECT
+        p.*,
+        ARRAY(
+            SELECT required.document_type
+            FROM UNNEST(p.effective_required_documents)
+                AS required(document_type)
+            WHERE NOT (
+                required.document_type = ANY(p.available_document_types)
+            )
+            ORDER BY required.document_type
+        ) AS missing_required_documents
+    FROM policy_data p
+)
+SELECT
+    e.*,
+    CASE
+        WHEN e.customer_application_id IS NULL
+            THEN 'NO_APPLICATION'
+        WHEN e.sasapay_account_status = 'ACTIVE'
+         AND e.matching_active_wallet_count > 0
+            THEN 'SASAPAY_WALLET_ACTIVE'
+        WHEN e.sasapay_account_status = 'ACTIVE'
+            THEN 'SASAPAY_ACTIVE_WALLET_NOT_MATCHED_OR_NOT_ACTIVE'
+        WHEN e.kyc_status = 'manual_kyc_required'
+          OR UPPER(COALESCE(e.identity_document_type, '')) = 'SERVICE_CARD'
+            THEN 'MANUAL_KYC_REQUIRED'
+        WHEN e.requirements_source = 'unresolved'
+            THEN 'REQUIREMENTS_UNRESOLVED'
+        WHEN CARDINALITY(e.missing_required_documents) > 0
+            THEN 'BLOCKED_MISSING_IMAGE_REFERENCES'
+        WHEN e.sasapay_account_status = 'AWAITING_KYC_UPLOAD'
+            THEN 'IMAGE_REFERENCES_PRESENT_AWAITING_SASAPAY_UPLOAD'
+        ELSE 'REQUIREMENTS_AND_IMAGE_REFERENCES_PRESENT'
+    END AS sasapay_readiness
+FROM evaluated e;

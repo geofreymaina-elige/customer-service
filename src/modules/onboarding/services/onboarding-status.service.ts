@@ -69,8 +69,18 @@ export class OnboardingStatusService {
     }
 
     const kycSubmission = await this.sasaPayKyc.getCurrentStatus(customerId);
-    const requiredDocuments: string[] = kycSubmission?.requiredDocuments || [];
-    if (kycSubmission?.status === 'awaiting_documents' && requiredDocuments.length) {
+    const requiredDocuments: string[] = kycSubmission?.requiredDocuments?.length
+      ? kycSubmission.requiredDocuments
+      : application?.sasapay_account_status === 'AWAITING_KYC_UPLOAD'
+        ? ['document_front', 'document_back', 'selfie']
+        : [];
+    if (
+      application?.sasapay_account_status === 'AWAITING_KYC_UPLOAD'
+      && applicationStatus !== 'manual_kyc_required'
+      && applicationStatus !== 'processing'
+    ) {
+      applicationStatus = 'requires_kyc_upload';
+    } else if (kycSubmission?.status === 'awaiting_documents' && requiredDocuments.length) {
       applicationStatus = 'requires_kyc_upload';
     }
 
@@ -200,13 +210,16 @@ export class OnboardingStatusService {
     if (
       applicationStatus === 'manual_kyc_required'
       || applicationStatus === 'requires_kyc_upload'
-      || hasRequiredDocuments
     ) {
       return this.messages.get('wallets.onboarding.statusMessages.kycDetailsRequired');
     }
 
     if (applicationStatus === 'processing') {
       return this.messages.get('wallets.onboarding.statusMessages.kycSubmissionProcessing');
+    }
+
+    if (hasRequiredDocuments) {
+      return this.messages.get('wallets.onboarding.statusMessages.kycDetailsRequired');
     }
 
     if (applicationStatus === 'rejected') {

@@ -393,7 +393,12 @@ export class OnboardingService {
            astpp_id = EXCLUDED.astpp_id,
            application_id = COALESCE(EXCLUDED.application_id, customer_applications.application_id),
            application_number = COALESCE(EXCLUDED.application_number, customer_applications.application_number),
-           kyc_status = EXCLUDED.kyc_status,
+           kyc_status = CASE
+             WHEN customer_applications.kyc_status IN (
+               'manual_kyc_required', 'requires_kyc_upload', 'processing'
+             ) THEN customer_applications.kyc_status
+             ELSE EXCLUDED.kyc_status
+           END,
            approved_at = EXCLUDED.approved_at,
            rejected_at = EXCLUDED.rejected_at,
            synced_at = NOW(),

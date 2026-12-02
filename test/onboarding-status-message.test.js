@@ -11,14 +11,21 @@ const { OnboardingController } = require('../dist/src/modules/onboarding/control
 const { OnboardingStatusService } = require('../dist/src/modules/onboarding/services/onboarding-status.service.js');
 const { EventType } = require('../dist/src/core/events/event-type.enum.js');
 
-function createWalletService({ applicationStatus, walletStatus, requiredDocuments = [] }) {
+function createWalletService({
+  applicationStatus,
+  walletStatus,
+  sasapayAccountStatus,
+  requiredDocuments = [],
+}) {
   const database = {
     queryOne: async (sql) => {
       if (sql.includes('FROM customer_wallets')) {
         return walletStatus ? { uuid: 'wallet-id', status: walletStatus } : null;
       }
       if (sql.includes('FROM customer_applications')) {
-        return applicationStatus ? { kyc_status: applicationStatus } : null;
+        return applicationStatus
+          ? { kyc_status: applicationStatus, sasapay_account_status: sasapayAccountStatus }
+          : null;
       }
       return null;
     },
@@ -98,6 +105,15 @@ for (const scenario of [
     expectedMessage: 'Wallet locked',
   },
   {
+    name: 'SasaPay awaiting KYC upload with no submission requirements recorded',
+    applicationStatus: 'approved',
+    walletStatus: 'locked',
+    sasapayAccountStatus: 'AWAITING_KYC_UPLOAD',
+    expectedMessage: 'KYC details required',
+    expectedApplicationStatus: 'requires_kyc_upload',
+    expectedRequiredDocuments: ['document_front', 'document_back', 'selfie'],
+  },
+  {
     name: 'application not started',
     expectedMessage: 'Registration required',
   },
@@ -119,6 +135,12 @@ for (const scenario of [
     const result = await service.getWalletOnboardingStatus(7);
 
     assert.equal(result.message, scenario.expectedMessage);
+    if (scenario.expectedApplicationStatus) {
+      assert.equal(result.applicationStatus, scenario.expectedApplicationStatus);
+    }
+    if (scenario.expectedRequiredDocuments) {
+      assert.deepEqual(result.requiredDocuments, scenario.expectedRequiredDocuments);
+    }
   });
 }
 
@@ -486,6 +508,10 @@ test('device onboarding synchronizes the active ASTPP record and retires the old
   ));
   const applicationSync = transactionQueries.find(({ sql }) => sql.includes('INSERT INTO customer_applications'));
   assert.equal(applicationSync.params[4], 'approved');
+  assert.match(
+    applicationSync.sql,
+    /kyc_status = CASE\s+WHEN customer_applications\.kyc_status IN \(\s*'manual_kyc_required', 'requires_kyc_upload', 'processing'\s*\)\s+THEN customer_applications\.kyc_status\s+ELSE EXCLUDED\.kyc_status\s+END/s,
+  );
   assert.ok(transactionQueries.some(({ sql }) => sql.includes('INSERT INTO customer_applicant_details')));
   assert.deepEqual(publishedStates, [[
     EventType.CustomerOnboardingStateChanged,
