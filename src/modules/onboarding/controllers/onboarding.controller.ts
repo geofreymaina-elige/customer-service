@@ -138,15 +138,18 @@ export class OnboardingController {
   async onboardUserDevice(@Body() dto: OnboardUserDeviceDto, @Req() req: Request) {
     const ip = (req.headers['x-forwarded-for'] as string)?.split(',').shift()?.trim() || req.ip || '127.0.0.1';
     const result = await this.onboardingService.onboardUserDevice(dto, ip);
+    const { otpReady, pendingMessage, ...data } = result;
 
     return {
       success: true,
       message: result.otpPending
-        ? this.messages.get('wallets.onboarding.awaitingOtp', {
-            phoneNumber: result.user.phoneNumber ? this.maskPhoneNumber(result.user.phoneNumber) : 'your registered phone number',
-          })
+        ? otpReady
+          ? this.messages.get('wallets.onboarding.awaitingOtp', {
+              phoneNumber: result.user.phoneNumber ? this.maskPhoneNumber(result.user.phoneNumber) : 'your registered phone number',
+            })
+          : pendingMessage
         : this.messages.get('onboarding.welcome'),
-      data: result,
+      data,
     };
   }
 

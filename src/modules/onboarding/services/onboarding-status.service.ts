@@ -86,7 +86,11 @@ export class OnboardingStatusService {
     let nextAction: OnboardingNextAction = { type: 'wait_for_update' };
     
     // If KYC upload required (SERVICE_CARD or other reasons), direct to document upload
-    if (applicationStatus === 'requires_kyc_upload' || (kycDetails?.identity_document_type === 'SERVICE_CARD' && !wallet)) {
+    if (
+      applicationStatus === 'manual_kyc_required'
+      || applicationStatus === 'requires_kyc_upload'
+      || (kycDetails?.identity_document_type === 'SERVICE_CARD' && !wallet)
+    ) {
       nextAction = {
         type: 'upload_kyc_documents',
         method: 'POST',
@@ -186,7 +190,11 @@ export class OnboardingStatusService {
       return this.messages.get('wallets.onboarding.statusMessages.walletStatus', { status });
     }
 
-    if (applicationStatus === 'requires_kyc_upload' || hasRequiredDocuments) {
+    if (
+      applicationStatus === 'manual_kyc_required'
+      || applicationStatus === 'requires_kyc_upload'
+      || hasRequiredDocuments
+    ) {
       return this.messages.get('wallets.onboarding.statusMessages.kycDetailsRequired');
     }
 

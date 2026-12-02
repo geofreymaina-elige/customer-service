@@ -7,6 +7,7 @@ const { WalletService } = require('../dist/src/modules/wallets/services/wallet.s
 const { WalletController } = require('../dist/src/modules/wallets/controllers/wallet.controller.js');
 const { MessageService } = require('../dist/src/core/messages/message.service.js');
 const { OnboardingService } = require('../dist/src/modules/onboarding/services/onboarding.service.js');
+const { OnboardingController } = require('../dist/src/modules/onboarding/controllers/onboarding.controller.js');
 const { OnboardingStatusService } = require('../dist/src/modules/onboarding/services/onboarding-status.service.js');
 const { EventType } = require('../dist/src/core/events/event-type.enum.js');
 
@@ -72,6 +73,11 @@ for (const scenario of [
     applicationStatus: 'pending',
     walletStatus: 'locked',
     requiredDocuments: ['identity_document'],
+    expectedMessage: 'KYC details required',
+  },
+  {
+    name: 'manual KYC required',
+    applicationStatus: 'manual_kyc_required',
     expectedMessage: 'KYC details required',
   },
   {
@@ -163,6 +169,18 @@ test('onboarding next actions use the app workflow actions without returning nul
         application: { kyc_status: 'pending', sasapay_request_id: 'request-1' },
       },
       expected: 'verify_otp',
+    },
+    {
+      name: 'routes manual KYC to document upload instead of a stale OTP request',
+      input: {
+        application: {
+          kyc_status: 'manual_kyc_required',
+          sasapay_request_id: 'stale-request',
+        },
+      },
+      expected: 'upload_kyc_documents',
+      expectedApplicationStatus: 'manual_kyc_required',
+      expectedMessage: 'KYC details required',
     },
     {
       name: 'does not request OTP again while accepted OTP processing is queued',
@@ -327,7 +345,20 @@ test('onboarding next actions use the app workflow actions without returning nul
   }
 });
 
-function createOnboardingService({ astppCustomer, astppError } = {}) {
+function createOnboardingService({
+  astppCustomer,
+  astppError,
+  hasWallet = true,
+  pendingWaasJob = null,
+  onboardingStatus = {
+    applicationStatus: 'pending',
+    application: null,
+    wallet: null,
+    message: 'Pending approval',
+    requiredDocuments: ['document_front'],
+    nextAction: { type: 'upload_kyc_documents' },
+  },
+} = {}) {
   const transactionQueries = [];
   const publishedStates = [];
   const notificationCalls = [];
@@ -359,7 +390,8 @@ function createOnboardingService({ astppCustomer, astppError } = {}) {
       },
     }),
     queryOne: async (sql) => {
-      if (sql.includes('FROM customer_wallets')) return { id: 55 };
+      if (sql.includes('FROM customer_wallets')) return hasWallet ? { id: 55 } : null;
+      if (sql.includes('FROM jobs')) return pendingWaasJob;
       return null;
     },
     query: async () => ({ rows: [] }),
@@ -384,12 +416,7 @@ function createOnboardingService({ astppCustomer, astppError } = {}) {
       },
     },
     {
-      getStatus: async () => ({
-        applicationStatus: 'pending',
-        wallet: null,
-        requiredDocuments: ['document_front'],
-        nextAction: { type: 'upload_kyc_documents' },
-      }),
+      getStatus: async () => onboardingStatus,
     },
   );
 
@@ -463,4 +490,77 @@ test('device onboarding synchronizes the active ASTPP record and retires the old
     },
   ]]);
   assert.equal(notificationCalls.length, 0);
+});
+
+test('device onboarding keeps otpPending true without claiming an OTP was sent before a request ID exists', async () => {
+  const astppCustomer = {
+    accountId: 31553,
+    accountNumber: '254700000001',
+    firstName: 'Ada',
+    lastName: 'Customer',
+    applicationStatus: 1,
+  };
+  const { service } = createOnboardingService({
+    astppCustomer,
+    hasWallet: false,
+    onboardingStatus: {
+      applicationStatus: 'manual_kyc_required',
+      application: { sasapayRequestId: null },
+      wallet: null,
+      message: 'KYC details required',
+      requiredDocuments: [],
+      nextAction: { type: 'upload_kyc_documents' },
+    },
+  });
+  const controller = Object.create(OnboardingController.prototype);
+  controller.onboardingService = service;
+  controller.messages = new MessageService();
+
+  const response = await controller.onboardUserDevice(
+    { astpp_id: '31553' },
+    { headers: {}, ip: '127.0.0.1' },
+  );
+
+  assert.equal(response.message, 'KYC details required');
+  assert.equal(response.data.otpPending, true);
+  assert.equal('otpReady' in response.data, false);
+  assert.equal('pendingMessage' in response.data, false);
+});
+
+test('device onboarding uses the OTP message only when a SasaPay request ID is ready for verification', async () => {
+  const astppCustomer = {
+    accountId: 31553,
+    accountNumber: '254700000001',
+    firstName: 'Ada',
+    lastName: 'Customer',
+    applicationStatus: 1,
+  };
+  const { service } = createOnboardingService({
+    astppCustomer,
+    hasWallet: false,
+    onboardingStatus: {
+      applicationStatus: 'pending',
+      application: { sasapayRequestId: 'request-1' },
+      wallet: null,
+      message: 'Pending approval',
+      requiredDocuments: [],
+      nextAction: { type: 'verify_otp' },
+    },
+  });
+  const controller = Object.create(OnboardingController.prototype);
+  controller.onboardingService = service;
+  controller.messages = new MessageService();
+
+  const response = await controller.onboardUserDevice(
+    { astpp_id: '31553' },
+    { headers: {}, ip: '127.0.0.1' },
+  );
+
+  assert.equal(
+    response.message,
+    'Wallet onboarding initiated. Please verify the OTP sent to 254******001.',
+  );
+  assert.equal(response.data.otpPending, true);
+  assert.equal('otpReady' in response.data, false);
+  assert.equal('pendingMessage' in response.data, false);
 });
