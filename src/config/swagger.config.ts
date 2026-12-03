@@ -289,6 +289,91 @@ recovery instead:
 
 ---
 
+## Notifications
+
+The notifications inbox uses the production API base URL \`https://api.ambiapay.com\`.
+Send the following headers with inbox and notification-action requests:
+
+\`\`\`http
+x-api-key: your_api_key_here
+x-astpp-id: your_astpp_id
+x-astpp-customer-token: your_astpp_customer_token
+Authorization: Bearer your_api_token_here
+\`\`\`
+
+For inbox requests that include wallet notifications, also send
+\`x-include-wallet-notifications: true\`.
+
+### List and filter inbox notifications
+
+\`GET /notifications/inbox\`
+
+Supported optional query filters:
+
+- \`page\` and \`limit\` - pagination
+- \`isDismissed\`, \`isArchived\`, \`isRead\`, and \`isStarred\` - boolean filters
+- \`channels\` - notification channel, such as \`in_app\` or \`sms\`
+- \`targetScreen\` - optional in-app screen filter, for example \`wallet\`, \`home\`, \`profile\`, \`chat\`, or \`rewards\`. This is not required unless the app needs notifications for a specific screen.
+- \`search\` - text search
+
+For offers, apply the in-app channel filter in the app's inbox request by setting
+\`channels=in_app\`.
+
+\`\`\`bash
+curl --location 'https://api.ambiapay.com/notifications/inbox?page=1&limit=10&isDismissed=false&isArchived=false&isRead=true&isStarred=false&channels=in_app&targetScreen=wallet&search=offer' \\
+--header 'x-api-key: your_api_key_here' \\
+--header 'x-astpp-id: your_astpp_id' \\
+--header 'x-astpp-customer-token: your_astpp_customer_token' \\
+--header 'x-include-wallet-notifications: true' \\
+--header 'Authorization: Bearer your_api_token_here'
+\`\`\`
+
+The response contains the notification list in \`data\` and paging information in
+\`pagination\`. Each notification's \`reference_id\` is the ID to use for actions;
+IDs are numeric or in \`sourceSystem_id\` format (for example, \`internal_12345\`).
+
+### Mark a notification as read
+
+\`POST /notifications/inbox/{id}/read\`
+
+\`\`\`bash
+curl --location --request POST 'https://api.ambiapay.com/notifications/inbox/internal_12345/read' \\
+--header 'x-api-key: your_api_key_here' \\
+--header 'x-astpp-id: your_astpp_id' \\
+--header 'x-astpp-customer-token: your_astpp_customer_token' \\
+--header 'Authorization: Bearer your_api_token_here'
+\`\`\`
+
+### Star a notification
+
+\`POST /notifications/inbox/{id}/star\`
+
+\`\`\`bash
+curl --location --request POST 'https://api.ambiapay.com/notifications/inbox/internal_12345/star' \\
+--header 'x-api-key: your_api_key_here' \\
+--header 'x-astpp-id: your_astpp_id' \\
+--header 'x-astpp-customer-token: your_astpp_customer_token' \\
+--header 'Authorization: Bearer your_api_token_here'
+\`\`\`
+
+### Dismiss a notification
+
+\`PUT /notifications/inbox/{id}/dismiss\`
+
+\`\`\`bash
+curl --location --request PUT 'https://api.ambiapay.com/notifications/inbox/internal_12345/dismiss' \\
+--header 'x-api-key: your_api_key_here' \\
+--header 'x-astpp-id: your_astpp_id' \\
+--header 'x-astpp-customer-token: your_astpp_customer_token' \\
+--header 'Authorization: Bearer your_api_token_here'
+\`\`\`
+
+Use the complete \`reference_id\` in the action URL. An invalid ID returns a
+validation error stating that the ID must be numeric or use the
+\`sourceSystem_id\` format.
+
+---
+
 ## Workflow Decision Tree
 
 \`\`\`
