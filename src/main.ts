@@ -6,7 +6,7 @@ import { AppModule } from './app.module';
 import { MessageService } from './core/messages/message.service';
 import { GlobalExceptionFilter } from './core/errors/global-exception.filter';
 import { ApiKeyGuard } from './core/auth/api-key.guard';
-import { createSwaggerConfig } from './config/swagger.config';
+import { addNotificationsToSwaggerDocument, createSwaggerConfig } from './config/swagger.config';
 import { swaggerCustomStyles } from './config/swagger.styles';
 import { swaggerOptions } from './config/swagger.options';
 
@@ -92,7 +92,9 @@ async function bootstrap() {
     configService.getOrThrow<number>('jwt.expiresInSeconds'),
     stagingUrl,
   );
-  const document = SwaggerModule.createDocument(app, swaggerConfig);
+  const document = addNotificationsToSwaggerDocument(
+    SwaggerModule.createDocument(app, swaggerConfig),
+  );
   SwaggerModule.setup('api/docs', app, document, {
     customSiteTitle: 'AmbiaPay Customer Service API Documentation',
     customCss: swaggerCustomStyles,

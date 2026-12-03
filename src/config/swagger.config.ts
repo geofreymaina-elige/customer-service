@@ -329,15 +329,22 @@ curl --location 'https://api.ambiapay.com/notifications/inbox?page=1&limit=10&is
 \`\`\`
 
 The response contains the notification list in \`data\` and paging information in
-\`pagination\`. Each notification's \`reference_id\` is the ID to use for actions;
-IDs are numeric or in \`sourceSystem_id\` format (for example, \`internal_12345\`).
+\`pagination\`.
+
+**Important:** Use \`reference_id\` from the inbox response for read, star, and
+dismiss requests. For example, if the inbox response contains
+\`"reference_id": "internal_10917"\`, call
+\`POST /notifications/inbox/internal_10917/read\`,
+\`POST /notifications/inbox/internal_10917/star\`, or
+\`PUT /notifications/inbox/internal_10917/dismiss\`. IDs are numeric or use the
+\`sourceSystem_id\` format (for example, \`internal_10917\`).
 
 ### Mark a notification as read
 
 \`POST /notifications/inbox/{id}/read\`
 
 \`\`\`bash
-curl --location --request POST 'https://api.ambiapay.com/notifications/inbox/internal_12345/read' \\
+curl --location --request POST 'https://api.ambiapay.com/notifications/inbox/internal_10917/read' \\
 --header 'x-api-key: your_api_key_here' \\
 --header 'x-astpp-id: your_astpp_id' \\
 --header 'x-astpp-customer-token: your_astpp_customer_token' \\
@@ -349,7 +356,7 @@ curl --location --request POST 'https://api.ambiapay.com/notifications/inbox/int
 \`POST /notifications/inbox/{id}/star\`
 
 \`\`\`bash
-curl --location --request POST 'https://api.ambiapay.com/notifications/inbox/internal_12345/star' \\
+curl --location --request POST 'https://api.ambiapay.com/notifications/inbox/internal_10917/star' \\
 --header 'x-api-key: your_api_key_here' \\
 --header 'x-astpp-id: your_astpp_id' \\
 --header 'x-astpp-customer-token: your_astpp_customer_token' \\
@@ -361,7 +368,7 @@ curl --location --request POST 'https://api.ambiapay.com/notifications/inbox/int
 \`PUT /notifications/inbox/{id}/dismiss\`
 
 \`\`\`bash
-curl --location --request PUT 'https://api.ambiapay.com/notifications/inbox/internal_12345/dismiss' \\
+curl --location --request PUT 'https://api.ambiapay.com/notifications/inbox/internal_10917/dismiss' \\
 --header 'x-api-key: your_api_key_here' \\
 --header 'x-astpp-id: your_astpp_id' \\
 --header 'x-astpp-customer-token: your_astpp_customer_token' \\
@@ -448,13 +455,198 @@ nextAction?
       },
       'TransactionToken',
     )
+    .addApiKey(
+      {
+        type: 'apiKey',
+        name: 'X-Astpp-ID',
+        in: 'header',
+        description: 'ASTPP customer ID (Header: X-Astpp-ID)',
+      },
+      'AstppId',
+    )
+    .addApiKey(
+      {
+        type: 'apiKey',
+        name: 'X-Astpp-Customer-Token',
+        in: 'header',
+        description: 'ASTPP customer token (Header: X-Astpp-Customer-Token)',
+      },
+      'AstppCustomerToken',
+    )
+    .addApiKey(
+      {
+        type: 'apiKey',
+        name: 'X-Include-Wallet-Notifications',
+        in: 'header',
+        description: 'Include wallet notifications in inbox responses (Header: X-Include-Wallet-Notifications)',
+      },
+      'IncludeWalletNotifications',
+    )
     .addTag('Onboarding', 'Customer onboarding, device registration, and authentication')
     .addTag('KYC', 'Document submission for compliance')
     .addTag('PIN Management', 'PIN management and verification')
     .addTag('Device and Logout Management', 'View device sessions, sign out, and recover access on a new device')
     .addTag('Wallet Balance', 'Wallet balance and information')
     .addTag('Configuration and Banners', 'App configuration remains on hold; banner retrieval supports primary-segment overrides.')
+    .addTag(
+      'Notifications',
+      'Inbox notification retrieval and read, star, and dismiss actions. For offers and in-app UI surfaces, filter by channels=in_app.',
+    )
     .build();
+}
+
+export function addNotificationsToSwaggerDocument(document: any): any {
+  document.paths['/notifications/inbox'] = {
+    get: {
+      tags: ['Notifications'],
+      summary: 'List and filter inbox notifications',
+      description:
+        'Retrieve customer inbox notifications. Use channels=in_app for in-app offers and UI notifications. targetScreen is optional and is used only when notifications should be limited to a specific app screen.',
+      parameters: [
+        { name: 'page', in: 'query', required: false, schema: { type: 'integer', example: 1, minimum: 1 }, description: 'Page number.' },
+        { name: 'limit', in: 'query', required: false, schema: { type: 'integer', example: 10, minimum: 1 }, description: 'Notifications per page.' },
+        { name: 'isDismissed', in: 'query', required: false, schema: { type: 'boolean', example: false }, description: 'Filter by dismissed status.' },
+        { name: 'isArchived', in: 'query', required: false, schema: { type: 'boolean', example: false }, description: 'Filter by archived status.' },
+        { name: 'isRead', in: 'query', required: false, schema: { type: 'boolean', example: true }, description: 'Filter by read status.' },
+        { name: 'isStarred', in: 'query', required: false, schema: { type: 'boolean' }, description: 'Filter by starred status.' },
+        { name: 'channels', in: 'query', required: false, schema: { type: 'string', enum: ['in_app', 'sms'], example: 'in_app' }, description: 'Notification channel. Use in_app for offers and in-app notifications.' },
+        { name: 'targetScreen', in: 'query', required: false, schema: { type: 'string', example: 'wallet' }, description: 'Optional in-app screen filter: wallet, home, profile, chat, rewards, or another app screen.' },
+        { name: 'search', in: 'query', required: false, schema: { type: 'string' }, description: 'Search notification title or message.' },
+        {
+          name: 'X-Include-Wallet-Notifications',
+          in: 'header',
+          required: false,
+          schema: { type: 'boolean', example: true },
+          description: 'Set to true to include wallet notifications.',
+        },
+      ],
+      security: [
+        { 'API-Key': [], 'AstppId': [], 'AstppCustomerToken': [], 'AppAccessToken': [] },
+      ],
+      responses: {
+        '200': {
+          description: 'Inbox notifications retrieved successfully.',
+          content: {
+            'application/json': {
+              example: {
+                success: true,
+                message: 'Inbox notifications retrieved successfully.',
+                data: [
+                  {
+                    reference_id: 'internal_10917',
+                    id: '10917',
+                    title: 'PIN Reset Code',
+                    sourceSystem: 'internal',
+                    message: 'Your Ambia Pay PIN reset code is 406507.',
+                    channels: ['sms'],
+                    priority: 'urgent',
+                    status: 'queued',
+                    createdAt: '2026-12-02T18:16:01.000Z',
+                    isRead: true,
+                    isStarred: false,
+                    isArchived: false,
+                    isDismissed: false,
+                    readAt: '2026-12-03T09:28:48.564Z',
+                    starredAt: null,
+                    archivedAt: null,
+                    dismissedAt: null,
+                  },
+                ],
+                pagination: {
+                  page: 1,
+                  limit: 10,
+                  totalItems: 10,
+                  totalPages: 1,
+                  hasNext: false,
+                  hasPrev: false,
+                },
+              },
+            },
+          },
+        },
+        '400': { description: 'Invalid query parameter or notification ID.' },
+        '401': { description: 'Invalid or missing API key or bearer token.' },
+      },
+    },
+  };
+
+  const actionMethods = [
+    {
+      path: '/notifications/inbox/{id}/read',
+      method: 'post',
+      summary: 'Mark a notification as read',
+      message: 'Notification marked as read',
+      description: 'Mark a notification as read using its reference_id.',
+    },
+    {
+      path: '/notifications/inbox/{id}/star',
+      method: 'post',
+      summary: 'Star a notification',
+      message: 'Notification starred',
+      description: 'Star a notification using its reference_id.',
+    },
+    {
+      path: '/notifications/inbox/{id}/dismiss',
+      method: 'put',
+      summary: 'Dismiss a notification',
+      message: 'Notification dismissed',
+      description: 'Dismiss a notification using its reference_id.',
+    },
+  ];
+
+  actionMethods.forEach((action) => {
+    document.paths[action.path] = {
+      [action.method]: {
+        tags: ['Notifications'],
+        summary: action.summary,
+        description:
+          `${action.description} Use the notification response's "reference_id" as {id}; for ` +
+          'example, reference_id "internal_10917" is used as `/notifications/inbox/internal_10917/...`. ' +
+          'The ID must be numeric or use sourceSystem_id format.',
+        parameters: [
+          {
+            name: 'id',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', example: 'internal_10917' },
+            description: 'Notification reference_id; numeric ID or sourceSystem_id format.',
+          },
+        ],
+        security: [
+          { 'API-Key': [], 'AstppId': [], 'AstppCustomerToken': [], 'AppAccessToken': [] },
+        ],
+        responses: {
+          '200': {
+            description: action.message,
+            content: {
+              'application/json': {
+                example: { success: true, message: action.message },
+              },
+            },
+          },
+          '400': {
+            description: 'ID must be a number or use sourceSystem_id format.',
+            content: {
+              'application/json': {
+                example: {
+                  error: [
+                    {
+                      code: 'custom',
+                      message: 'ID must be a number or in format sourceSystem_id',
+                      path: ['id'],
+                    },
+                  ],
+                },
+              },
+            },
+          },
+          '401': { description: 'Invalid or missing API key or bearer token.' },
+        },
+      },
+    };
+  });
+
+  return document;
 }
 
 /**
@@ -468,9 +660,11 @@ export function setupSwagger(
   path = 'docs',
   stagingUrl?: string,
 ) {
-  const document = SwaggerModule.createDocument(
-    app,
-    createSwaggerConfig(publicUrl, appAccessExpiresInSeconds, transactionExpiresInSeconds, stagingUrl),
+  const document = addNotificationsToSwaggerDocument(
+    SwaggerModule.createDocument(
+      app,
+      createSwaggerConfig(publicUrl, appAccessExpiresInSeconds, transactionExpiresInSeconds, stagingUrl),
+    ),
   );
 
   SwaggerModule.setup(path, app, document, {
