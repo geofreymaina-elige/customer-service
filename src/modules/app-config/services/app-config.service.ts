@@ -27,9 +27,7 @@ interface BannerRecord {
 
 interface SegmentMembershipResponse {
   astppId?: number | string;
-  primarySegment?: {
-    segmentId?: number | string;
-  } | null;
+  allActiveSegmentIds?: Array<number | string>;
 }
 
 @Injectable()
@@ -61,9 +59,9 @@ export class AppConfigService {
   }
 
   async getBanners(audience?: BannerAudience): Promise<BannersResponse> {
-    const primarySegmentId = audience
-      ? await this.fetchPrimarySegmentId(audience.astppId)
-      : null;
+    const activeSegmentIds = audience
+      ? await this.fetchActiveSegmentIds(audience.astppId)
+      : [];
     const banners = await this.db.query<BannerRecord>(
       `SELECT
         fc.card_uuid,
@@ -89,14 +87,15 @@ export class AppConfigService {
            segment_asset.asset_key,
            segment_asset.url,
            segment_asset.updated_at
-         FROM segment_banners sb
+         FROM unnest($1::integer[]) WITH ORDINALITY AS segment_priority(segment_id, priority_order)
+         INNER JOIN segment_banners sb
+           ON sb.external_segment_id = segment_priority.segment_id
          INNER JOIN app_assets segment_asset
            ON segment_asset.id = sb.asset_id
           AND segment_asset.is_active = TRUE
-         WHERE sb.external_segment_id = $1
-           AND sb.slot_number = fc.display_order
+         WHERE sb.slot_number = fc.display_order
            AND sb.is_active = TRUE
-         ORDER BY sb.display_priority ASC, sb.id ASC
+         ORDER BY segment_priority.priority_order ASC, sb.display_priority ASC, sb.id ASC
          LIMIT 1
        ) segment_override ON TRUE
        WHERE fc.is_active = TRUE
@@ -104,7 +103,7 @@ export class AppConfigService {
          AND fc.card_slug LIKE 'banner_slot_%'
          AND (segment_override.asset_uuid IS NOT NULL OR aa.id IS NOT NULL)
        ORDER BY fc.display_order ASC`,
-      [primarySegmentId]
+      [activeSegmentIds]
     );
 
     const heroBanner = banners.rows.find(
@@ -140,17 +139,17 @@ export class AppConfigService {
     };
   }
 
-  private async fetchPrimarySegmentId(astppId: string): Promise<number | null> {
+  private async fetchActiveSegmentIds(astppId: string): Promise<number[]> {
     const accountId = Number(astppId);
     if (!Number.isSafeInteger(accountId) || accountId <= 0) {
       this.logger.warn('Invalid ASTPP ID for segment lookup; using general banners.');
-      return null;
+      return [];
     }
 
     const apiKey = this.config.get<string>('segments.apiKey')?.trim();
     if (!apiKey) {
       this.logger.warn('Segments API key is not configured; using general banners.');
-      return null;
+      return [];
     }
 
     try {
@@ -166,28 +165,26 @@ export class AppConfigService {
       );
       const data = response.data;
 
-      if (Number(data?.astppId) !== accountId || !('primarySegment' in data)) {
+      if (Number(data?.astppId) !== accountId || !Array.isArray(data?.allActiveSegmentIds)) {
         this.logger.warn('Unexpected segments response; using general banners.');
-        return null;
+        return [];
       }
 
-      if (data.primarySegment === null) {
-        return null;
-      }
+      const segmentIds = data.allActiveSegmentIds
+        .map((segmentId) => Number(segmentId))
+        .filter((segmentId, index, ids) =>
+          Number.isSafeInteger(segmentId) &&
+          segmentId > 0 &&
+          ids.indexOf(segmentId) === index
+        );
 
-      const segmentId = Number(data.primarySegment?.segmentId);
-      if (!Number.isSafeInteger(segmentId) || segmentId <= 0) {
-        this.logger.warn('Invalid primary segment in segments response; using general banners.');
-        return null;
-      }
-
-      return segmentId;
+      return segmentIds;
     } catch (error) {
       const status = axios.isAxiosError(error) ? error.response?.status : undefined;
       this.logger.warn(
         `Segments lookup failed${status ? ` (HTTP ${status})` : ''}; using general banners.`
       );
-      return null;
+      return [];
     }
   }
 }

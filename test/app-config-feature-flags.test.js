@@ -318,7 +318,7 @@ test('banners promote slot 1 to hero and return slots 2-5 as feature cards', asy
       assert.match(sql, /aa\.is_active = TRUE/);
       assert.match(sql, /sb\.slot_number = fc\.display_order/);
       assert.match(sql, /ORDER BY fc\.display_order ASC/);
-      assert.deepEqual(params, [null]);
+      assert.deepEqual(params, [[]]);
       return { rows: bannerRows };
     },
   };
@@ -355,7 +355,7 @@ test('banners promote slot 1 to hero and return slots 2-5 as feature cards', asy
   assert.equal(response.page_layout.feature_cards.some((banner) => banner.slot === 1), false);
 });
 
-test('banners use the primary segment ID to override only its configured slot', async () => {
+test('banners use active segment IDs in priority order to override only configured slots', async () => {
   const originalGet = axios.get;
   let request;
   axios.get = async (url, options) => {
@@ -363,7 +363,7 @@ test('banners use the primary segment ID to override only its configured slot', 
     return {
       data: {
         astppId: 31553,
-        primarySegment: { segmentId: 1147, priorityRank: 10 },
+        allActiveSegmentIds: [1147, 1148, 1149],
       },
     };
   };
@@ -396,10 +396,12 @@ test('banners use the primary segment ID to override only its configured slot', 
   ];
   const db = {
     query: async (sql, params) => {
-      assert.match(sql, /FROM segment_banners sb/);
-      assert.match(sql, /sb\.external_segment_id = \$1/);
+      assert.match(sql, /INNER JOIN segment_banners sb/);
+      assert.match(sql, /WITH ORDINALITY AS segment_priority/);
+      assert.match(sql, /sb\.external_segment_id = segment_priority\.segment_id/);
+      assert.match(sql, /segment_priority\.priority_order ASC/);
       assert.match(sql, /sb\.slot_number = fc\.display_order/);
-      assert.deepEqual(params, [1147]);
+      assert.deepEqual(params, [[1147, 1148, 1149]]);
       return { rows: bannerRows };
     },
   };
@@ -424,13 +426,12 @@ test('banners use the primary segment ID to override only its configured slot', 
   }
 });
 
-test('banners fall back to general rows when the primary segment is null', async () => {
+test('banners fall back to general rows when the active segment ID list is empty', async () => {
   const originalGet = axios.get;
   axios.get = async () => ({
     data: {
       astppId: '31553',
-      memberships: [],
-      primarySegment: null,
+      allActiveSegmentIds: [],
     },
   });
 
@@ -448,7 +449,7 @@ test('banners fall back to general rows when the primary segment is null', async
   };
   const db = {
     query: async (_sql, params) => {
-      assert.deepEqual(params, [null]);
+      assert.deepEqual(params, [[]]);
       return { rows: [generalHero] };
     },
   };
@@ -485,7 +486,7 @@ test('banners fall back to general rows when the segments lookup fails', async (
   };
   const db = {
     query: async (_sql, params) => {
-      assert.deepEqual(params, [null]);
+      assert.deepEqual(params, [[]]);
       return { rows: [generalHero] };
     },
   };

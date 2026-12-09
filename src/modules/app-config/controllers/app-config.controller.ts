@@ -128,7 +128,7 @@ export class AppConfigController {
     summary: 'Get App Banners',
     description: [
       'Retrieve banner carousel slots 1-5. Only X-API-Key is required.',
-      'When X-Astpp-Id and X-Astpp-Token authenticate an existing customer, the primary segment from the Segments API can override matching slots. Slots without an active matching segment banner use the general banner. Missing/invalid authentication, no primary segment, or a segment lookup failure falls back to general banners.',
+      'When X-Astpp-Id and X-Astpp-Token authenticate an existing customer, the Segments API active-segment list can override matching slots in priority order. The first active segment with a banner for each slot wins. Slots without an active matching segment banner use the general banner. Missing/invalid authentication, no active segments, or a segment lookup failure falls back to general banners.',
       'Slot 1 is returned as the hero section; slots 2-5 are returned as feature cards.',
     ].join('\n'),
   })
