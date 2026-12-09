@@ -191,9 +191,7 @@ export class DeviceGatekeeperService {
 
   async getCustomerDevices(customerId: number) {
     const devices = await this.db.query(
-      `SELECT uuid, device_identifier, device_model, device_os, mobile_type, app_version,
-              CASE WHEN status = 'revoked' THEN 'inactive' ELSE status END AS status,
-              last_active_at, created_at, revoked_at
+      `SELECT uuid, device_identifier, device_model, device_os, mobile_type, app_version, status, last_active_at, created_at, revoked_at
        FROM customer_devices
        WHERE customer_id = $1
        ORDER BY created_at DESC

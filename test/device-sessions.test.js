@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { DeviceGatekeeperService } = require('../dist/src/modules/devices/services/device-gatekeeper.service.js');
 
-test('gets the five newest customer device sessions with inactive status for revoked sessions', async () => {
+test('gets no more than the five most recently created customer device sessions', async () => {
   let queryDetails;
   const expectedDevices = [{ uuid: 'session-1' }];
   const service = new DeviceGatekeeperService(
@@ -23,6 +23,5 @@ test('gets the five newest customer device sessions with inactive status for rev
 
   assert.deepEqual(devices, expectedDevices);
   assert.deepEqual(queryDetails.params, [42]);
-  assert.match(queryDetails.sql, /CASE WHEN status = 'revoked' THEN 'inactive' ELSE status END AS status/);
   assert.match(queryDetails.sql, /ORDER BY created_at DESC\s+LIMIT 5/);
 });

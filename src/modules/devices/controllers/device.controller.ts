@@ -26,7 +26,7 @@ export class DeviceController {
   @ApiSecurity('AppAccessToken')
   @ApiOperation({
     summary: 'List the customer’s device sessions',
-    description: 'Returns up to the 5 most recently created registered device sessions, including active and inactive devices. A customer can have only one active device at a time. To use a new device, sign out from the current device first, or complete the device recovery flow.',
+    description: 'Returns up to the 5 most recently created registered device sessions, including active and revoked devices. A customer can have only one active device at a time. To use a new device, sign out from the current device first, or complete the device recovery flow.',
   })
   @ApiResponse({
     status: 200,
@@ -54,7 +54,7 @@ export class DeviceController {
       },
     },
   })
-  @ApiResponse({ status: 401, description: 'Missing or invalid App Access Token, or the device session is inactive.' })
+  @ApiResponse({ status: 401, description: 'Missing or invalid App Access Token, or the device session has been revoked.' })
   async getSessions(@CurrentUser() user: AuthenticatedUser) {
     const devices = await this.deviceGatekeeper.getCustomerDevices(user.id);
     return {
