@@ -26,7 +26,7 @@ export class DeviceController {
   @ApiSecurity('AppAccessToken')
   @ApiOperation({
     summary: 'List the customer’s device sessions',
-    description: 'Returns the customer’s registered device sessions, including active and revoked devices. A customer can have only one active device at a time. To use a new device, sign out from the current device first, or complete the device recovery flow.',
+    description: 'Returns up to the 5 most recently created registered device sessions, including active and revoked devices. A customer can have only one active device at a time. To use a new device, sign out from the current device first, or complete the device recovery flow.',
   })
   @ApiResponse({
     status: 200,

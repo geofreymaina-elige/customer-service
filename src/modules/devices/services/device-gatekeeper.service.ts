@@ -194,7 +194,8 @@ export class DeviceGatekeeperService {
       `SELECT uuid, device_identifier, device_model, device_os, mobile_type, app_version, status, last_active_at, created_at, revoked_at
        FROM customer_devices
        WHERE customer_id = $1
-       ORDER BY created_at DESC`,
+       ORDER BY created_at DESC
+       LIMIT 5`,
       [customerId]
     );
     return devices.rows;
