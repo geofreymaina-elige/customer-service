@@ -185,8 +185,8 @@ Allows customers to upload required document images for re-verification and comp
 - Field names MUST match document types \`document_front\`, \`document_back\`, \`selfie\`
 - Required files: national ID = front, back, selfie; passport and alien ID = front and selfie
 - The customer's document number is not changed by this upload; an administrator updates it during review
-- If no SasaPay submission exists yet, this request creates one from the customer's applicant details and active document policy
-- An existing submission in another status is not reopened by this endpoint
+- If no submission exists, this request creates one. An existing reviewable submission is reused.
+- Approved or active processing submissions reject new images
 - Uploads are stored for review; this endpoint does not enqueue a SasaPay onboarding or image-upload job
 - Once all documents are uploaded, the submission is **automatically submitted for review**
 
@@ -217,7 +217,7 @@ Allows customers to upload required document images for re-verification and comp
     description: 'KYC document images (document_front, document_back, selfie)',
     schema: {
       type: 'object',
-      required: [],
+      required: ['document_type'],
       properties: {
         document_type: {
           type: 'string',
@@ -254,7 +254,29 @@ Allows customers to upload required document images for re-verification and comp
   })
   @ApiResponse({
     status: 200,
-    description: 'Images uploaded successfully',
+    description: 'Images uploaded successfully; partial uploads remain awaiting documents, while complete uploads are submitted for review',
+    schema: {
+      example: {
+        success: true,
+        data: {
+          uploadedDocuments: ['document_front'],
+          submission: {
+            submissionId: 12345,
+            status: 'awaiting_documents',
+            policyVersion: 1,
+            requiredDocuments: ['document_back', 'selfie'],
+            reason: null,
+            customerSubmittedAt: '2026-10-05T12:00:00Z',
+            createdAt: '2026-10-05T11:00:00Z',
+            updatedAt: '2026-10-05T12:00:00Z'
+          }
+        }
+      }
+    }
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Complete upload submitted for review',
     schema: {
       example: {
         success: true,
@@ -276,12 +298,13 @@ Allows customers to upload required document images for re-verification and comp
   })
   @ApiResponse({
     status: 400,
-    description: 'Bad Request - Validation errors',
+    description: 'Bad Request - Missing or invalid document type, unsupported field, file size, or image type',
     schema: {
       example: {
         success: false,
         message: 'A valid SasaPay documentType is required.',
         code: 'UNSUPPORTED_DOCUMENT_TYPE',
+        errors: [],
         acceptedDocumentTypes: ['national_id', 'passport', 'alien_id']
       }
     }
@@ -314,7 +337,31 @@ Allows customers to upload required document images for re-verification and comp
   })
   @ApiResponse({
     status: 409,
-    description: 'Conflict - Image already uploaded for this document type',
+    description: 'Conflict - Already approved',
+    schema: {
+      example: {
+        success: false,
+        code: 'KYC_ALREADY_APPROVED',
+        message: 'Your KYC application is already approved. New document images cannot be submitted.',
+        errors: ['No new KYC document images can be submitted after approval.']
+      }
+    }
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Conflict - Submission is already processing or awaiting verification',
+    schema: {
+      example: {
+        success: false,
+        code: 'KYC_SUBMISSION_STATE_LOCKED',
+        message: 'Your KYC documents are currently being processed. Document changes are not allowed.',
+        errors: ['Current KYC submission status: processing_psp_upload']
+      }
+    }
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Conflict - Image already uploaded',
     schema: {
       example: {
         success: false,

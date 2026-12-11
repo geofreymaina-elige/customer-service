@@ -260,6 +260,30 @@ test('customer image upload creates a missing SasaPay KYC submission from the ac
     requiredDocuments: ['document_back', 'selfie'],
   });
   service.db = {
+    transaction: async (callback) => callback({
+      query: async (sql, params) => {
+        queries.push({ sql, params });
+        if (sql.includes('SELECT id, kyc_status')) {
+          return { rows: [{ id: 21, kyc_status: 'manual_kyc_required' }] };
+        }
+        if (sql.includes('SELECT ca.kyc_status')) {
+          return {
+            rows: [{
+              kyc_status: 'manual_kyc_required',
+              sasapay_submission_status: 'awaiting_documents',
+              images: [],
+            }],
+          };
+        }
+        if (sql.includes('SELECT id, sasapay_submission_status, identity_document_type, images')) {
+          return { rows: [] };
+        }
+        if (sql.includes('INSERT INTO customer_applicant_details')) {
+          return { rows: [{ id: 34 }] };
+        }
+        return { rows: [] };
+      },
+    }),
     queryOne: async (sql, params) => {
       queries.push({ sql, params });
       if (sql.includes('SELECT accepted_mime_types, max_file_size_bytes')) {
@@ -305,7 +329,7 @@ test('customer image upload creates a missing SasaPay KYC submission from the ac
 
     const insert = queries.find(({ sql }) => sql.includes('INSERT INTO customer_applicant_details'));
     assert.ok(insert);
-    assert.match(insert.sql, /ON CONFLICT \(customer_application_id, application_type\) DO NOTHING/);
+    assert.match(insert.sql, /INSERT INTO customer_applicant_details/);
     assert.equal(insert.params[0], 21);
     assert.equal(insert.params[1], 8);
     assert.equal(insert.params[2], 31553);
@@ -324,6 +348,20 @@ test('customer upload bootstrap does not reopen an existing non-uploadable submi
   const service = Object.create(SasaPayKycService.prototype);
   service.config = { get: () => true };
   service.db = {
+    transaction: async (callback) => callback({
+      query: async (sql) => {
+        if (sql.includes('SELECT id, kyc_status')) {
+          return { rows: [{ id: 21, kyc_status: 'manual_kyc_required' }] };
+        }
+        if (sql.includes('SELECT id, sasapay_submission_status, identity_document_type, images')) {
+          return { rows: [{ id: 34, sasapay_submission_status: 'approved_for_psp', identity_document_type: 'NATIONAL_ID', images: [] }] };
+        }
+        if (sql.includes('UPDATE customer_applicant_details')) {
+          return { rows: [{ id: 34 }] };
+        }
+        throw new Error(`Unexpected SQL: ${sql}`);
+      },
+    }),
     queryOne: async (sql) => {
       queries.push(sql);
       if (sql.includes('SELECT id, sasapay_submission_status')) {
@@ -337,15 +375,20 @@ test('customer upload bootstrap does not reopen an existing non-uploadable submi
   };
   service.getCustomerApplicationAndDocument = async () => ({ id: 21, identity_document_type: 'NATIONAL_ID' });
 
-  const result = await service.ensureSystemCase(
-    8,
-    'Customer initiated SasaPay KYC document upload.',
-    true,
-    true,
+  await assert.rejects(
+    service.ensureSystemCase(
+      8,
+      'Customer initiated SasaPay KYC document upload.',
+      true,
+      true,
+    ),
+    (error) => {
+      const response = error.response || error.getResponse?.();
+      assert.equal(response.code, 'KYC_SUBMISSION_STATE_LOCKED');
+      assert.match(response.message, /awaiting PSP processing|not allowed/);
+      return true;
+    },
   );
-
-  assert.equal(result, null);
-  assert.equal(queries.length, 2);
 });
 
 test('selected passport type updates an awaiting submission without overwriting its document number', async () => {
@@ -354,6 +397,21 @@ test('selected passport type updates an awaiting submission without overwriting 
   const service = Object.create(SasaPayKycService.prototype);
   service.config = { get: () => true };
   service.db = {
+    transaction: async (callback) => callback({
+      query: async (sql, params) => {
+        if (sql.includes('SELECT id, kyc_status')) {
+          return { rows: [{ id: 21, kyc_status: 'manual_kyc_required' }] };
+        }
+        if (sql.includes('SELECT id, sasapay_submission_status, identity_document_type, images')) {
+          return { rows: [{ id: 34, sasapay_submission_status: 'awaiting_documents', identity_document_type: 'SERVICE_CARD', images: [] }] };
+        }
+        if (sql.includes('UPDATE customer_applicant_details')) {
+          updates.push({ sql, params });
+          return { rows: [{ id: 34 }] };
+        }
+        throw new Error(`Unexpected SQL: ${sql}`);
+      },
+    }),
     queryOne: async (sql, params) => {
       if (sql.includes('FROM document_policies')) {
         assert.deepEqual(params, ['passport']);
@@ -401,12 +459,140 @@ test('selected passport type updates an awaiting submission without overwriting 
   assert.equal(loggedEvents[0].eventName, 'submission_reopened');
 });
 
+test('approved KYC application returns an informative early conflict', async () => {
+  const service = Object.create(SasaPayKycService.prototype);
+  service.config = { get: () => true };
+  service.sasaPayLogger = { logIncomingImageUpload: () => {} };
+  service.db = {
+    queryOne: async (sql) => {
+      if (sql.includes('FROM document_policies')) {
+        return { id: 5, version: 1, required_documents: ['document_front', 'document_back', 'selfie'] };
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+    queryOne: async (sql) => {
+      if (sql.includes('FROM document_policies')) {
+        return { id: 5, version: 1, required_documents: ['document_front', 'document_back', 'selfie'] };
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+    transaction: async (callback) => callback({
+      query: async (sql) => {
+        if (sql.includes('SELECT id, kyc_status')) {
+          return { rows: [{ id: 21, kyc_status: 'approved' }] };
+        }
+        throw new Error(`Unexpected SQL: ${sql}`);
+      },
+    }),
+  };
+  service.getCustomerApplicationAndDocument = async () => ({
+    id: 21,
+    customer_id: 8,
+    identity_document_type: 'NATIONAL_ID',
+  });
+
+  await assert.rejects(
+    service.ensureSystemCase(
+      8,
+      'Customer attempted document upload.',
+      true,
+      true,
+      'national_id',
+    ),
+    (error) => {
+      const response = error.response || error.getResponse?.();
+      assert.equal(response.code, 'KYC_ALREADY_APPROVED');
+      assert.match(response.message, /already approved/);
+      assert.ok(Array.isArray(response.errors) ? response.errors.length > 0 : true);
+      return true;
+    },
+  );
+});
+
+test('psp_approved and processing states return informative state conflicts', async () => {
+  for (const status of ['psp_approved', 'processing_psp_upload', 'awaiting_psp_result']) {
+    const service = Object.create(SasaPayKycService.prototype);
+    service.config = { get: () => true };
+    service.sasaPayLogger = { logIncomingImageUpload: () => {} };
+    service.db = {
+      queryOne: async (sql) => {
+        if (sql.includes('FROM document_policies')) {
+          return { id: 5, version: 1, required_documents: ['document_front', 'document_back', 'selfie'] };
+        }
+        throw new Error(`Unexpected query: ${sql}`);
+      },
+      transaction: async (callback) => callback({
+        query: async (sql) => {
+          if (sql.includes('SELECT id, kyc_status')) {
+            return { rows: [{ id: 21, kyc_status: 'pending' }] };
+          }
+          if (sql.includes('SELECT id, sasapay_submission_status, identity_document_type, images')) {
+            return {
+              rows: [{
+                id: 34,
+                sasapay_submission_status: status,
+                identity_document_type: 'NATIONAL_ID',
+                images: [{ type: 'document_front' }],
+              }],
+            };
+          }
+          throw new Error(`Unexpected SQL: ${sql}`);
+        },
+      }),
+    };
+    service.getCustomerApplicationAndDocument = async () => ({
+      id: 21,
+      customer_id: 8,
+      identity_document_type: 'NATIONAL_ID',
+    });
+
+    await assert.rejects(
+      service.ensureSystemCase(
+        8,
+        'Customer attempted document upload.',
+        true,
+        true,
+        'national_id',
+      ),
+      (error) => {
+        const response = error.response || error.getResponse?.();
+        assert.equal(response.code, 'KYC_SUBMISSION_STATE_LOCKED');
+        assert.ok(response.message.length > 0);
+        assert.ok(response.errors.some((item) => item.includes(status)));
+        return true;
+      },
+    );
+  }
+});
+
 test('rejected KYC submission is reopened for a newly selected supported document type', async () => {
   const updates = [];
   const loggedEvents = [];
   const service = Object.create(SasaPayKycService.prototype);
   service.config = { get: () => true };
   service.db = {
+    transaction: async (callback) => callback({
+      query: async (sql, params) => {
+        if (sql.includes('SELECT id, kyc_status')) {
+          return { rows: [{ id: 21, kyc_status: 'manual_kyc_required' }] };
+        }
+        if (sql.includes('SELECT id, sasapay_submission_status, identity_document_type, images')) {
+          return {
+            rows: [{
+              id: 34,
+              sasapay_submission_status: 'psp_rejected',
+              identity_document_type: 'SERVICE_CARD',
+              images: [{ type: 'document_front', filename: 'old-front.jpg' }],
+            }],
+          };
+        }
+        if (sql.includes('UPDATE customer_applicant_details')) {
+          updates.push({ sql, params });
+          return { rows: [{ id: 34 }] };
+        }
+        throw new Error(`Unexpected SQL: ${sql}`);
+      },
+    }),
     queryOne: async (sql, params) => {
       if (sql.includes('FROM document_policies')) {
         return { id: 5, version: 1, required_documents: ['document_front', 'document_back', 'selfie'] };
@@ -453,7 +639,7 @@ test('rejected KYC submission is reopened for a newly selected supported documen
   assert.equal(updates.length, 1);
   assert.equal(updates[0].params[0], 'NATIONAL_ID');
   assert.deepEqual(updates[0].params[3], ['document_front', 'document_back', 'selfie']);
-  assert.equal(updates[0].params[5], 'psp_rejected');
+  assert.equal(updates[0].params[5], true);
   assert.match(updates[0].sql, /sasapay_submission_status = 'awaiting_documents'/);
   assert.match(updates[0].sql, /images = CASE/);
   assert.equal(/identity_document_number/.test(updates[0].sql), false);

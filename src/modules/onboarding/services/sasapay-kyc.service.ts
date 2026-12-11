@@ -43,6 +43,32 @@ export class SasaPayKycService {
   private readonly imageRoot = path.resolve(process.cwd(), 'uploads', 'images');
   private readonly maxUploadBytes = 20 * 1024 * 1024;
 
+  private describeSubmissionState(
+    customerId: number,
+    status: string | null | undefined,
+    applicationStatus?: string | null,
+  ): string {
+    if (applicationStatus === 'approved') {
+      return 'Your KYC application is already approved. New document images cannot be submitted.';
+    }
+    if (status === 'psp_approved') {
+      return 'Your KYC has already been approved. New document images cannot be submitted.';
+    }
+    if (status === 'approved_for_psp') {
+      return 'Your KYC is approved and processing. Document changes are not allowed.';
+    }
+    if (status === 'processing_psp_upload') {
+      return 'Your KYC documents are currently being processed. Document changes are not allowed.';
+    }
+    if (status === 'awaiting_psp_result') {
+      return 'Your KYC is awaiting verification. Document changes are not allowed.';
+    }
+    if (status === 'submitted_for_review') {
+      return 'Your KYC is already submitted for review. Document changes are not allowed.';
+    }
+    return 'Your KYC is currently being processed and cannot be updated.';
+  }
+
   constructor(
     private readonly db: DatabaseService,
     private readonly config: ConfigService,
@@ -328,109 +354,172 @@ export class SasaPayKycService {
       : this.requiredDocumentsFor(policyDocumentType, policy.required_documents);
 
     if (customerUploadFlow) {
-      const existingSubmission = await this.db.queryOne(
-        `SELECT id, sasapay_submission_status, identity_document_type, images
-         FROM customer_applicant_details
-         WHERE customer_application_id = $1
-           AND application_type = 'sasapay_kyc'
-         LIMIT 1`,
-        [application.id],
-      );
-      if (existingSubmission) {
-        if (!documentType) {
-          return existingSubmission.sasapay_submission_status === 'awaiting_documents'
-            ? existingSubmission.id
-            : null;
+      return this.db.transaction(async (client) => {
+        const lockedApplication = await client.query(
+          `SELECT id, kyc_status
+           FROM customer_applications
+           WHERE id = $1
+           FOR UPDATE`,
+          [application.id],
+        );
+        const lockedApp = lockedApplication.rows[0];
+        if (!lockedApp) {
+          throw new ConflictException({
+            code: 'KYC_APPLICATION_NOT_FOUND',
+            message: `The KYC application for customer ${customerId} was not found.`,
+          });
+        }
+        if (lockedApp.kyc_status === 'approved') {
+          throw new ConflictException({
+            code: 'KYC_ALREADY_APPROVED',
+            message: this.describeSubmissionState(customerId, null, 'approved'),
+            errors: ['No new KYC document images can be submitted after approval.'],
+          });
         }
 
-        const existingImages = Array.isArray(existingSubmission.images)
-          ? existingSubmission.images
-          : [];
-        if (
-          existingSubmission.sasapay_submission_status === 'awaiting_documents'
-          && existingImages.length > 0
-          && existingSubmission.identity_document_type?.toUpperCase() !== submissionIdentityDocumentType
-        ) {
-          throw new ConflictException(
-            'The document type cannot be changed after images have been uploaded. Contact support to restart the submission.',
-          );
-        }
-
-        if (
-          existingSubmission.sasapay_submission_status !== 'awaiting_documents'
-          && !['psp_rejected', 'rejected', 'awaiting_requirements'].includes(
-            existingSubmission.sasapay_submission_status,
-          )
-        ) {
-          return null;
-        }
-
-        const updatedSubmission = await this.db.queryOne(
-          `UPDATE customer_applicant_details
-           SET identity_document_type = $1,
-               policy_id = $2,
-               policy_version = $3,
-               required_documents = $4,
-               sasapay_submission_status = 'awaiting_documents',
-               images = CASE
-                 WHEN $6 = 'awaiting_documents' THEN images
-                 ELSE '[]'::jsonb
-               END,
-               review_status = CASE
-                 WHEN $6 = 'awaiting_documents' THEN review_status
-                 ELSE NULL
-               END,
-               review_decision = CASE
-                 WHEN $6 = 'awaiting_documents' THEN review_decision
-                 ELSE NULL
-               END,
-               reviewed_by = CASE
-                 WHEN $6 = 'awaiting_documents' THEN reviewed_by
-                 ELSE NULL
-               END,
-               reviewed_at = CASE
-                 WHEN $6 = 'awaiting_documents' THEN reviewed_at
-                 ELSE NULL
-               END,
-               review_reason = CASE
-                 WHEN $6 = 'awaiting_documents' THEN review_reason
-                 ELSE NULL
-               END,
-               updated_at = NOW()
-           WHERE id = $5
+        const detailResult = await client.query(
+          `SELECT id, sasapay_submission_status, identity_document_type, images
+           FROM customer_applicant_details
+           WHERE customer_application_id = $1
              AND application_type = 'sasapay_kyc'
+           FOR UPDATE`,
+          [application.id],
+        );
+        const existingSubmission = detailResult.rows[0];
+
+        if (existingSubmission) {
+          const status = existingSubmission.sasapay_submission_status;
+          if (status !== 'awaiting_documents'
+            && status !== 'submitted_for_review'
+            && status !== 'psp_rejected'
+            && status !== 'rejected'
+            && status !== 'awaiting_requirements'
+            && status !== 'psp_upload_failed') {
+            throw new ConflictException({
+              code: 'KYC_SUBMISSION_STATE_LOCKED',
+              message: this.describeSubmissionState(customerId, status, lockedApp.kyc_status),
+              errors: [`Current KYC submission status: ${status}`],
+            });
+          }
+
+          const existingImages = Array.isArray(existingSubmission.images)
+            ? existingSubmission.images
+            : [];
+          if (
+            status === 'awaiting_documents'
+            && existingImages.length > 0
+            && existingSubmission.identity_document_type?.toUpperCase() !== submissionIdentityDocumentType
+          ) {
+            throw new ConflictException({
+              code: 'KYC_DOCUMENT_TYPE_ALREADY_PARTIAL',
+              message: 'The document type cannot be changed after images have been uploaded. Use the remaining required image fields or contact support to restart the submission.',
+              errors: [
+                `Uploaded images exist for ${existingSubmission.identity_document_type}.`,
+              ],
+            });
+          }
+
+          const typeChanged = existingSubmission.identity_document_type?.toUpperCase()
+            !== submissionIdentityDocumentType;
+          const resetForReplacement =
+            (status !== 'awaiting_documents' && status !== 'submitted_for_review')
+            || typeChanged;
+          const updatedSubmission = await client.query(
+            `UPDATE customer_applicant_details
+             SET identity_document_type = $1,
+                 policy_id = $2,
+                 policy_version = $3,
+                 required_documents = $4,
+                 sasapay_submission_status = 'awaiting_documents',
+                 images = CASE WHEN $6 THEN '[]'::jsonb ELSE images END,
+                 review_status = CASE WHEN $6 THEN NULL ELSE review_status END,
+                 review_decision = CASE WHEN $6 THEN NULL ELSE review_decision END,
+                 reviewed_by = CASE WHEN $6 THEN NULL ELSE reviewed_by END,
+                 reviewed_at = CASE WHEN $6 THEN NULL ELSE reviewed_at END,
+                 review_reason = CASE WHEN $6 THEN NULL ELSE review_reason END,
+                 updated_at = NOW()
+             WHERE id = $5
+               AND application_type = 'sasapay_kyc'
+             RETURNING id`,
+            [
+              submissionIdentityDocumentType,
+              policy.id,
+              policy.version,
+              policyDocuments,
+              existingSubmission.id,
+              resetForReplacement,
+            ],
+          );
+          if (!updatedSubmission.rows[0]) return null;
+
+          await this.logSubmissionEvent(
+            resetForReplacement ? 'submission_reopened' : 'submission_updated',
+            application.id,
+            updatedSubmission.rows[0].id,
+            `customer_${customerId}`,
+            {
+              submissionStatus: 'awaiting_documents',
+              metadata: {
+                reason,
+                previousStatus: status,
+                documentType: submissionIdentityDocumentType,
+                requiredDocuments: policyDocuments,
+                reusedExistingSubmission: true,
+                customerSelectedDocumentType: documentType,
+                documentNumberPreserved: true,
+              },
+            },
+          );
+          return updatedSubmission.rows[0].id;
+        }
+
+        const createdSubmission = await client.query(
+          `INSERT INTO customer_applicant_details (
+             customer_application_id, customer_id, astpp_id, application_type,
+             name, identity_document_type, identity_document_number, issuing_country,
+             date_of_birth, gender, nationality, physical_address,
+             policy_id, policy_version, sasapay_submission_status, required_documents,
+             created_at, updated_at
+           )
+           VALUES ($1, $2, $3, 'sasapay_kyc', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'awaiting_documents', $14, NOW(), NOW())
            RETURNING id`,
           [
+            application.id,
+            application.customer_id,
+            application.astpp_id,
+            application.name,
             submissionIdentityDocumentType,
+            application.identity_document_number,
+            application.issuing_country,
+            application.date_of_birth,
+            application.gender,
+            application.nationality,
+            application.physical_address,
             policy.id,
             policy.version,
             policyDocuments,
-            existingSubmission.id,
-            existingSubmission.sasapay_submission_status,
           ],
         );
-        if (!updatedSubmission) return null;
-
-        await this.logSubmissionEvent(
-          'submission_reopened',
-          application.id,
-          updatedSubmission.id,
-          `customer_${customerId}`,
-          {
-            submissionStatus: 'awaiting_documents',
-            metadata: {
-              reason,
-              previousStatus: existingSubmission.sasapay_submission_status,
-              documentType: submissionIdentityDocumentType,
-              requiredDocuments: policyDocuments,
-              reusedExistingSubmission: true,
-              customerSelectedDocumentType: documentType,
-              documentNumberPreserved: true,
+        const createdId = createdSubmission.rows[0]?.id;
+        if (createdId) {
+          await this.logSubmissionEvent(
+            'submission_created',
+            application.id,
+            createdId,
+            `customer_${customerId}`,
+            {
+              submissionStatus: 'awaiting_documents',
+              metadata: {
+                reason,
+                documentType: submissionIdentityDocumentType,
+                requiredDocuments: policyDocuments,
+                documentNumberPreserved: true,
+              },
             },
-          },
-        );
-        return updatedSubmission.id;
-      }
+          );
+        }
+        return createdId || null;
+      });
     }
 
     // Check if there's already a completed submission
@@ -979,14 +1068,72 @@ export class SasaPayKycService {
         uploaded_at: new Date().toISOString(),
       }));
 
-      // Update images JSONB field
-      await this.db.query(
-        `UPDATE customer_applicant_details
-         SET images = COALESCE(images, '[]'::jsonb) || $1::jsonb,
-             updated_at = NOW()
-         WHERE id = $2 AND application_type = 'sasapay_kyc'`,
-        [JSON.stringify(newImages), submission.id],
-      );
+      await this.db.transaction(async (client) => {
+        const locked = await client.query(
+          `SELECT ca.kyc_status, cad.sasapay_submission_status, cad.images
+           FROM customer_applications ca
+           JOIN customer_applicant_details cad
+             ON cad.customer_application_id = ca.id
+            AND cad.application_type = 'sasapay_kyc'
+           WHERE ca.customer_id = $1
+             AND cad.id = $2
+           FOR UPDATE`,
+          [customerId, submission.id],
+        );
+        const lockedSubmission = locked.rows[0];
+        if (!lockedSubmission) {
+          throw new ConflictException({
+            code: 'KYC_SUBMISSION_NOT_FOUND',
+            message: `The KYC submission for customer ${customerId} could not be found while saving images.`,
+          });
+        }
+        if (lockedSubmission.kyc_status === 'approved') {
+          throw new ConflictException({
+            code: 'KYC_ALREADY_APPROVED',
+            message: this.describeSubmissionState(customerId, lockedSubmission.sasapay_submission_status, 'approved'),
+            errors: ['No new KYC document images can be submitted after approval.'],
+          });
+        }
+        if (['psp_approved', 'approved_for_psp', 'processing_psp_upload', 'awaiting_psp_result'].includes(
+          lockedSubmission.sasapay_submission_status,
+        )) {
+          throw new ConflictException({
+            code: 'KYC_SUBMISSION_STATE_LOCKED',
+            message: this.describeSubmissionState(customerId, lockedSubmission.sasapay_submission_status),
+            errors: [`Current KYC submission status: ${lockedSubmission.sasapay_submission_status}`],
+          });
+        }
+
+        const lockedExistingImages = Array.isArray(lockedSubmission.images)
+          ? lockedSubmission.images
+          : [];
+        const duplicateType = newImages
+          .map((image) => image.type)
+          .find((type) => lockedExistingImages.some((image) => image.type === type));
+        if (duplicateType) {
+          throw new ConflictException({
+            code: 'KYC_IMAGE_ALREADY_UPLOADED',
+            message: `An image of type ${duplicateType} is already uploaded.`,
+          });
+        }
+
+        await client.query(
+          `UPDATE customer_applicant_details
+           SET images = COALESCE(images, '[]'::jsonb) || $1::jsonb,
+               updated_at = NOW()
+           WHERE id = $2
+             AND application_type = 'sasapay_kyc'
+             AND sasapay_submission_status IN (
+               'awaiting_documents',
+               'submitted_for_review',
+               'psp_rejected',
+               'rejected',
+               'awaiting_requirements',
+               'psp_upload_failed'
+             )`,
+          [JSON.stringify(newImages), submission.id],
+        );
+      });
 
       // Log successful image upload
       this.sasaPayLogger.logImageUpload(
@@ -1067,6 +1214,39 @@ export class SasaPayKycService {
     }
 
     await this.db.transaction(async (client) => {
+      const lockedSubmissionResult = await client.query(
+        `SELECT ca.kyc_status, cad.id, cad.sasapay_submission_status
+         FROM customer_applications ca
+         JOIN customer_applicant_details cad
+           ON cad.customer_application_id = ca.id
+          AND cad.application_type = 'sasapay_kyc'
+         WHERE ca.customer_id = $1
+           AND cad.id = $2
+         FOR UPDATE`,
+        [customerId, submissionId],
+      );
+      const lockedSubmission = lockedSubmissionResult.rows[0];
+      if (!lockedSubmission) {
+        throw new ConflictException({
+          code: 'KYC_SUBMISSION_NOT_FOUND',
+          message: `The KYC submission for customer ${customerId} could not be found.`,
+        });
+      }
+      if (lockedSubmission.kyc_status === 'approved') {
+        throw new ConflictException({
+          code: 'KYC_ALREADY_APPROVED',
+          message: this.describeSubmissionState(customerId, lockedSubmission.sasapay_submission_status, 'approved'),
+          errors: ['No new KYC document images can be submitted after approval.'],
+        });
+      }
+      if (lockedSubmission.sasapay_submission_status !== 'awaiting_documents') {
+        throw new ConflictException({
+          code: 'KYC_SUBMISSION_STATE_LOCKED',
+          message: this.describeSubmissionState(customerId, lockedSubmission.sasapay_submission_status),
+          errors: [`Current KYC submission status: ${lockedSubmission.sasapay_submission_status}`],
+        });
+      }
+
       await client.query(
         `UPDATE customer_applicant_details
          SET sasapay_submission_status = 'submitted_for_review', 
@@ -1125,7 +1305,7 @@ export class SasaPayKycService {
    */
   private async getCustomerApplicationAndDocument(customerId: number) {
     return this.db.queryOne(
-      `SELECT ca.id, ca.customer_id, ca.astpp_id,
+      `SELECT ca.id, ca.customer_id, ca.astpp_id, ca.kyc_status,
               COALESCE(sasapay.identity_document_type, wallet.identity_document_type, primary_kyc.identity_document_type) AS identity_document_type,
               COALESCE(sasapay.name, wallet.name, primary_kyc.name) AS name,
               COALESCE(sasapay.identity_document_number, wallet.identity_document_number, primary_kyc.identity_document_number) AS identity_document_number,

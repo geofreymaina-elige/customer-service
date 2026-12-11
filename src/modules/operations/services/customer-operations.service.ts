@@ -229,26 +229,50 @@ export class CustomerOperationsService {
       requiredDocuments = request.requiredDocuments;
     }
 
-    await this.db.query(
-      `UPDATE customer_applications
-       SET kyc_status = $1,
-           kyc_tier = $2,
-           kyc_verified_at = CASE WHEN $1 = 'approved' THEN NOW() ELSE NULL END,
-           rejection_reason = $3,
-           reviewer_notes = $4,
-           reviewed_by = $5,
-           reviewed_at = NOW(),
-           updated_at = NOW()
-           WHERE customer_id = $6`,
-      [
-        newKycStatus,
-        tierLevel,
-        dto.decision === 'approved' ? null : reviewReason,
-        dto.reviewerNotes || null,
-        reviewerId,
-        customer.id,
-      ]
-    );
+    await this.db.transaction(async (client) => {
+      const applicationResult = await client.query(
+        `SELECT id, kyc_status
+         FROM customer_applications
+         WHERE customer_id = $1
+         FOR UPDATE`,
+        [customer.id],
+      );
+      const application = applicationResult.rows[0];
+      if (!application) {
+        throw new NotFoundException('The customer KYC application was not found.');
+      }
+
+      await client.query(
+        `SELECT id
+         FROM customer_applicant_details
+         WHERE customer_application_id = $1
+           AND application_type = 'sasapay_kyc'
+         FOR UPDATE`,
+        [application.id],
+      );
+
+      await client.query(
+        `UPDATE customer_applications
+         SET kyc_status = $1,
+             kyc_tier = $2,
+             kyc_verified_at = CASE WHEN $1 = 'approved' THEN NOW() ELSE NULL END,
+             rejection_reason = $3,
+             reviewer_notes = $4,
+             reviewed_by = $5,
+             reviewed_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $6
+           AND kyc_status != 'approved'`,
+        [
+          newKycStatus,
+          tierLevel,
+          dto.decision === 'approved' ? null : reviewReason,
+          dto.reviewerNotes || null,
+          reviewerId,
+          application.id,
+        ],
+      );
+    });
 
     // Record activity log
     await this.db.query(
