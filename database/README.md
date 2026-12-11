@@ -185,8 +185,10 @@ psql -U postgres -d ambia_pay -c "\d+ customer_applicant_details"  # Describe ta
 ## Development Notes
 
 The migration directory contains the fresh-database schema and incremental migrations.
-SasaPay callback receipts and KYC upload success timeline events are added by migrations
-`005_sasapay_kyc_callback_receipts.sql` and `006_sasapay_kyc_upload_success_event.sql`.
+SasaPay callback receipts, KYC upload success timeline events, and repeated audit-event support
+are added by migrations `005_sasapay_kyc_callback_receipts.sql`,
+`006_sasapay_kyc_upload_success_event.sql`, and
+`007_allow_repeated_sasapay_kyc_audit_events.sql`.
 
 ## Support
 
