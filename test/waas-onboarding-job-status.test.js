@@ -7,6 +7,9 @@ const { WaasOnboardingJobService } = require('../dist/src/modules/onboarding/ser
 function createService() {
   const queries = [];
   const customerDetailsLookups = [];
+  const kycAuditEvents = [];
+  const auditLogs = [];
+  const logMessages = [];
   const service = Object.create(WaasOnboardingJobService.prototype);
   service.db = {
     queryOne: async () => ({
@@ -29,10 +32,13 @@ function createService() {
       };
     },
   };
-  service.writeAuditLog = async () => {};
-  service.logger = { log: () => {}, warn: () => {} };
+  service.sasaPayKyc = {
+    recordKycJobEvent: async (...args) => { kycAuditEvents.push(args); },
+  };
+  service.writeAuditLog = async (...args) => { auditLogs.push(args); };
+  service.logger = { log: (...args) => logMessages.push(args), warn: () => {} };
 
-  return { queries, customerDetailsLookups, service };
+  return { queries, customerDetailsLookups, kycAuditEvents, auditLogs, logMessages, service };
 }
 
 function makeState(submissionId) {
@@ -49,7 +55,14 @@ function makeState(submissionId) {
 }
 
 test('legacy KYC upload moves the SasaPay account to awaiting approval', async () => {
-  const { queries, customerDetailsLookups, service } = createService();
+  const {
+    queries,
+    customerDetailsLookups,
+    kycAuditEvents,
+    auditLogs,
+    logMessages,
+    service,
+  } = createService();
 
   await service.step3_UploadKycToSasaPay(
     { customerId: 916 },
@@ -63,10 +76,28 @@ test('legacy KYC upload moves the SasaPay account to awaiting approval', async (
   assert.deepEqual(customerDetailsLookups, [['2130019', '254']]);
   const kycStatusUpdate = queries.find(({ sql }) => sql.includes('kyc_status = CASE'));
   assert.ok(kycStatusUpdate);
+  const completionAudit = auditLogs.find(([, eventType]) =>
+    eventType === 'SASAPAY_KYC_UPLOAD_COMPLETED',
+  );
+  assert.equal(completionAudit[2].accountStatus, 'AWAITING_APPROVAL');
+  assert.equal(completionAudit[2].localWalletStatus, 'active');
+  assert.ok(logMessages.some(([message]) =>
+    message.includes('local wallet is active; SasaPay account status is AWAITING_APPROVAL'),
+  ));
+  assert.deepEqual(kycAuditEvents.map(([, eventType]) => eventType), [
+    'psp_upload_started',
+    'psp_upload_succeeded',
+  ]);
+  assert.equal(kycAuditEvents[1][4].metadata.accountStatus, 'AWAITING_APPROVAL');
+  assert.deepEqual(kycAuditEvents[1][4].uploadedDocuments, [
+    'document_front',
+    'document_back',
+    'selfie',
+  ]);
 });
 
 test('submission KYC upload moves the parent SasaPay account to awaiting approval', async () => {
-  const { queries, customerDetailsLookups, service } = createService();
+  const { queries, customerDetailsLookups, kycAuditEvents, service } = createService();
 
   await service.step3_UploadKycToSasaPay(
     { customerId: 916 },
@@ -79,4 +110,34 @@ test('submission KYC upload moves the parent SasaPay account to awaiting approva
   assert.ok(accountUpdate);
   assert.deepEqual(accountUpdate.params, ['AWAITING_APPROVAL', 916, '2130019']);
   assert.deepEqual(customerDetailsLookups, [['2130019', '254']]);
+  assert.deepEqual(kycAuditEvents.map(([, eventType]) => eventType), [
+    'psp_upload_started',
+    'psp_upload_succeeded',
+  ]);
+});
+
+test('failed SasaPay upload appends a failure event with response details', async () => {
+  const { kycAuditEvents, service } = createService();
+  service.sasapayWaas.uploadKycDocuments = async () => ({
+    status: false,
+    responseCode: 'UPLOAD_REJECTED',
+    message: 'Document rejected',
+  });
+
+  await assert.rejects(
+    service.step3_UploadKycToSasaPay(
+      { customerId: 916 },
+      makeState(undefined),
+      'job-uuid',
+    ),
+    /SasaPay KYC upload failed: Document rejected/,
+  );
+
+  assert.deepEqual(kycAuditEvents.map(([, eventType]) => eventType), [
+    'psp_upload_started',
+    'psp_upload_failed',
+  ]);
+  assert.equal(kycAuditEvents[1][4].metadata.failureStage, 'upload');
+  assert.equal(kycAuditEvents[1][4].metadata.uploadResponseCode, 'UPLOAD_REJECTED');
+  assert.equal(kycAuditEvents[1][4].metadata.uploadResponseMessage, 'Document rejected');
 });

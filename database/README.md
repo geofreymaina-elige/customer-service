@@ -84,6 +84,7 @@ The SasaPay KYC implementation uses a **two-table design**:
 - Tracks all state changes with timestamps
 - Records who triggered each action
 - Stores document snapshots at each event
+- KYC job retries append new queue, upload-start, upload-result, or failure events; existing rows are not updated.
 
 ### Example Queries
 
@@ -184,7 +185,8 @@ psql -U postgres -d ambia_pay -c "\d+ customer_applicant_details"  # Describe ta
 ## Development Notes
 
 The migration directory contains the fresh-database schema and incremental migrations.
-The SasaPay callback receipt table is created by `migrations/005_sasapay_kyc_callback_receipts.sql`.
+SasaPay callback receipts and KYC upload success timeline events are added by migrations
+`005_sasapay_kyc_callback_receipts.sql` and `006_sasapay_kyc_upload_success_event.sql`.
 
 ## Support
 

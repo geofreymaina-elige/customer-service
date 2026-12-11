@@ -4,6 +4,7 @@ import axios from 'axios';
 import { DatabaseService } from '../../../core/database/database.service';
 import { AstppMysqlService } from '../../../core/astpp-mysql/astpp-mysql.service';
 import { SasaPayWalletConfirmation, SasaPayWaasService } from './sasapay-waas.service';
+import { SasaPayKycService } from './sasapay-kyc.service';
 import { JobService } from '../../../core/jobs/job.service';
 import { mapAstppToPostgres, mapPostgresToSasaPay } from '../../../core/constants';
 import * as fsPromises from 'fs/promises';
@@ -58,6 +59,7 @@ export class WaasOnboardingJobService {
     private readonly sasapayWaas: SasaPayWaasService,
     private readonly jobService: JobService,
     private readonly config: ConfigService,
+    private readonly sasaPayKyc: SasaPayKycService,
   ) {
     this.astppImagesBaseUrl = this.config.get<string>('astpp.imagesBaseUrl') || '';
   }
@@ -941,6 +943,8 @@ export class WaasOnboardingJobService {
   async step3_UploadKycToSasaPay(
     payload: OnboardingJobPayload,
     state: OnboardingJobState,
+    jobUuid?: string,
+    jobType = 'sasapay_waas_kyc_upload',
   ): Promise<OnboardingJobState> {
     this.logger.log(`[STEP 3] Uploading KYC documents to SasaPay for customer ${payload.customerId}`);
 
@@ -988,35 +992,66 @@ export class WaasOnboardingJobService {
     const countryCode = normalizedPhone.countryCallingCode;
 
     let uploadRequestId: string | null = null;
+    let accountStatus: string;
+    let uploadResponseCode: unknown;
+    let uploadResponseMessage: string | undefined;
+    let customerDetailsResponseCode: unknown;
+    let customerDetailsMessage: string | undefined;
+    let failureStage = 'audit';
     try {
+      await this.sasaPayKyc.recordKycJobEvent(
+        payload.customerId,
+        'psp_upload_started',
+        jobUuid,
+        state.images.submissionId,
+        {
+          submissionStatus: 'processing_psp_upload',
+          uploadedDocuments: requiredDocuments,
+          metadata: {
+            jobType,
+            accountNumber: customer.sasapay_account_number,
+            countryCode,
+            requiredDocuments,
+          },
+        },
+      );
+
       await this.writeAuditLog(payload.customerId, 'SASAPAY_KYC_UPLOAD_STARTED', {
         requestId: state.sasapay_request_id || null,
-        accountNumber: state.sasapay_account_number || null,
+        accountNumber: customer.sasapay_account_number,
         documentTypes: requiredDocuments,
       });
 
+      failureStage = 'upload';
       const uploadResult = await this.sasapayWaas.uploadKycDocuments(
         customerMobileNumber,
         state.images.front,
         state.images.back,
         state.images.selfie,
       );
+      uploadResponseCode = uploadResult.responseCode;
+      uploadResponseMessage = uploadResult.message;
       if (!uploadResult.status) {
         throw new Error(`SasaPay KYC upload failed: ${uploadResult.message}`);
       }
       uploadRequestId = uploadResult.requestId || uploadResult.request_id || null;
 
+      failureStage = 'customer_details';
       const customerDetails = await this.sasapayWaas.getCustomerDetails(
         customer.sasapay_account_number,
         countryCode,
       );
-      const accountStatus = customerDetails.data?.profile?.account_status;
-      if (!customerDetails.status || !accountStatus) {
+      customerDetailsResponseCode = customerDetails.responseCode;
+      customerDetailsMessage = customerDetails.message;
+      const returnedAccountStatus = customerDetails.data?.profile?.account_status;
+      if (!customerDetails.status || !returnedAccountStatus) {
         throw new Error(
           `SasaPay customer-details response did not include an account status for customer ${payload.customerId}.`,
         );
       }
+      accountStatus = returnedAccountStatus;
 
+      failureStage = 'application_status_update';
       await this.db.query(
         `UPDATE customer_applications
          SET sasapay_account_status = $1,
@@ -1026,22 +1061,68 @@ export class WaasOnboardingJobService {
         [accountStatus, payload.customerId, customer.sasapay_account_number],
       );
 
+      failureStage = 'audit';
+      await this.sasaPayKyc.recordKycJobEvent(
+        payload.customerId,
+        'psp_upload_succeeded',
+        jobUuid,
+        state.images.submissionId,
+        {
+          submissionStatus: 'awaiting_psp_result',
+          sasapayRequestId: uploadRequestId || undefined,
+          uploadedDocuments: requiredDocuments,
+          metadata: {
+            jobType,
+            accountNumber: customer.sasapay_account_number,
+            uploadResponseCode,
+            uploadResponseMessage,
+            customerDetailsResponseCode,
+            customerDetailsMessage,
+            accountStatus,
+          },
+        },
+      );
+
       if (state.images.cleanupDirectory) {
+        failureStage = 'file_cleanup';
         await fsPromises.rm(state.images.cleanupDirectory, { recursive: true, force: true });
       }
 
+      failureStage = 'audit';
       await this.writeAuditLog(payload.customerId, 'SASAPAY_KYC_UPLOAD_SUCCEEDED', {
         requestId: state.sasapay_request_id || null,
-        accountNumber: state.sasapay_account_number || null,
+        accountNumber: customer.sasapay_account_number,
       });
     } catch (error) {
       this.logger.warn(
         '[STEP 3] SasaPay KYC upload or status synchronization failed; staged files retained for retry.',
       );
 
+      await this.sasaPayKyc.recordKycJobEvent(
+        payload.customerId,
+        'psp_upload_failed',
+        jobUuid,
+        state.images.submissionId,
+        {
+          submissionStatus: 'psp_upload_failed',
+          sasapayRequestId: uploadRequestId || undefined,
+          uploadedDocuments: requiredDocuments,
+          metadata: {
+            jobType,
+            accountNumber: customer.sasapay_account_number,
+            failureStage,
+            error: error instanceof Error ? error.message : String(error),
+            uploadResponseCode,
+            uploadResponseMessage,
+            customerDetailsResponseCode,
+            customerDetailsMessage,
+          },
+        },
+      );
+
       await this.writeAuditLog(payload.customerId, 'SASAPAY_KYC_UPLOAD_FAILED', {
         requestId: state.sasapay_request_id || null,
-        accountNumber: state.sasapay_account_number || null,
+        accountNumber: customer.sasapay_account_number,
         error: error instanceof Error ? error.message : String(error),
       });
 
@@ -1086,13 +1167,16 @@ export class WaasOnboardingJobService {
       [payload.customerId],
     );
 
-    await this.writeAuditLog(payload.customerId, 'SASAPAY_WALLET_APPROVED', {
+    await this.writeAuditLog(payload.customerId, 'SASAPAY_KYC_UPLOAD_COMPLETED', {
       requestId: state.sasapay_request_id || null,
       accountNumber: state.sasapay_account_number || null,
-      status: 'wallet_active',
+      accountStatus,
+      localWalletStatus: 'active',
     });
 
-    this.logger.log(`[STEP 3] KYC upload complete — wallet activated for customer ${payload.customerId}`);
+    this.logger.log(
+      `[STEP 3] KYC upload complete — local wallet is active; SasaPay account status is ${accountStatus} for customer ${payload.customerId}`,
+    );
 
     return {
       ...state,

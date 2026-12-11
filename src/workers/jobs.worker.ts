@@ -93,6 +93,12 @@ export class JobsWorker implements OnModuleInit, OnModuleDestroy {
             payload.customerId,
             job.uuid,
             payload.submissionId,
+            {
+              attempts: job.attempts,
+              maxAttempts: job.max_attempts,
+              astppId: payload.astppId,
+              applicationId: payload.applicationId,
+            },
           );
 
           // Step 2: download images from the ASTPP image portal
@@ -102,7 +108,12 @@ export class JobsWorker implements OnModuleInit, OnModuleDestroy {
           );
 
           // Step 3: upload images to SasaPay WaaS
-          await this.waasOnboardingJob.step3_UploadKycToSasaPay(payload, stateAfterFetch);
+          await this.waasOnboardingJob.step3_UploadKycToSasaPay(
+            payload,
+            stateAfterFetch,
+            job.uuid,
+            job.job_type,
+          );
 
           await this.jobService.markCompleted(job.id);
           this.logger.log(`[JOBS WORKER] Completed job ${job.job_type} (${job.uuid})`);
@@ -111,11 +122,28 @@ export class JobsWorker implements OnModuleInit, OnModuleDestroy {
 
         case 'sasapay_kyc_submission_upload': {
           const payload = job.payload as OnboardingJobPayload & { submissionId: string };
+          await this.sasaPayKyc.recordKycJobSubmission(
+            payload.customerId,
+            job.uuid,
+            payload.submissionId,
+            {
+              jobType: job.job_type,
+              attempts: job.attempts,
+              maxAttempts: job.max_attempts,
+              astppId: payload.astppId,
+              applicationId: payload.applicationId,
+            },
+          );
           const stateAfterFetch = await this.waasOnboardingJob.step2_FetchKycImagesViaHttp(
             payload,
             { step: 'fetch_images' },
           );
-          await this.waasOnboardingJob.step3_UploadKycToSasaPay(payload, stateAfterFetch);
+          await this.waasOnboardingJob.step3_UploadKycToSasaPay(
+            payload,
+            stateAfterFetch,
+            job.uuid,
+            job.job_type,
+          );
           await this.jobService.markCompleted(job.id);
           this.logger.log(`[JOBS WORKER] Completed SasaPay KYC submission ${payload.submissionId}`);
           break;

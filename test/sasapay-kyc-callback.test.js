@@ -109,24 +109,50 @@ test('SasaPay rejection is recorded for admin review without requesting customer
 
 test('KYC job submission is recorded in the SasaPay submission history', async () => {
   const service = Object.create(SasaPayKycService.prototype);
+  const inserts = [];
   service.db = {
-    queryOne: async () => ({ id: 21, applicant_detail_id: 34 }),
+    queryOne: async () => ({
+      id: 21,
+      applicant_detail_id: 34,
+      sasapay_request_id: 'request-1',
+      sasapay_account_number: '2130019',
+      sasapay_account_status: 'AWAITING_KYC_UPLOAD',
+    }),
+    query: async (sql, params) => {
+      inserts.push({ sql, params });
+      return { rows: [] };
+    },
   };
-  let logEntry;
-  service.logSubmissionEvent = async (...args) => { logEntry = args; };
 
-  await service.recordKycJobSubmission(8, 'job-uuid', '34');
+  await service.recordKycJobSubmission(8, 'job-uuid', '34', {
+    jobType: 'sasapay_waas_kyc_upload',
+    attempts: 2,
+    maxAttempts: 5,
+    astppId: 4352,
+  });
+  await service.recordKycJobSubmission(8, 'job-retry-uuid', '34', {
+    jobType: 'sasapay_waas_kyc_upload',
+    attempts: 3,
+    maxAttempts: 5,
+    astppId: 4352,
+  });
 
-  assert.equal(logEntry[0], 'queued_for_psp');
-  assert.equal(logEntry[1], 21);
-  assert.equal(logEntry[2], 34);
-  assert.equal(logEntry[3], 'job_worker');
-  assert.deepEqual(logEntry[4].metadata, {
+  assert.equal(inserts.length, 2);
+  assert.ok(inserts.every(({ sql }) => sql.includes('INSERT INTO sasapay_kyc_submission_log')));
+  assert.equal(inserts.some(({ sql }) => sql.includes('UPDATE sasapay_kyc_submission_log')), false);
+  assert.deepEqual(inserts[0].params.slice(0, 6), [21, 34, 'queued_for_psp', 'job_worker', null, 'request-1']);
+  assert.deepEqual(JSON.parse(inserts[0].params[13]), {
+    attempts: 2,
+    maxAttempts: 5,
+    astppId: 4352,
     jobType: 'sasapay_waas_kyc_upload',
     jobUuid: 'job-uuid',
     submissionId: '34',
+    accountNumber: '2130019',
+    accountStatus: 'AWAITING_KYC_UPLOAD',
   });
-  assert.equal(logEntry[5], true);
+  assert.equal(JSON.parse(inserts[1].params[13]).jobUuid, 'job-retry-uuid');
+  assert.equal(JSON.parse(inserts[1].params[13]).attempts, 3);
 });
 
 test('SasaPay rejection reopens a replacement request even after a prior approved submission', async () => {

@@ -546,12 +546,41 @@ export class SasaPayKycService {
     customerId: number,
     jobUuid: string,
     submissionId?: string,
+    jobContext: Record<string, unknown> = {},
+  ): Promise<void> {
+    await this.recordKycJobEvent(
+      customerId,
+      'queued_for_psp',
+      jobUuid,
+      submissionId,
+      { metadata: jobContext },
+    );
+  }
+
+  async recordKycJobEvent(
+    customerId: number,
+    eventType: string,
+    jobUuid: string | undefined,
+    submissionId: string | undefined,
+    data: {
+      submissionStatus?: string;
+      sasapayRequestId?: string;
+      uploadedDocuments?: unknown[];
+      metadata?: Record<string, unknown>;
+    } = {},
   ): Promise<void> {
     const application = await this.db.queryOne<{
       id: number;
       applicant_detail_id: number | null;
+      sasapay_request_id: string | null;
+      sasapay_account_number: string | null;
+      sasapay_account_status: string | null;
     }>(
-      `SELECT ca.id, sasapay.id AS applicant_detail_id
+      `SELECT ca.id,
+              ca.sasapay_request_id,
+              ca.sasapay_account_number,
+              ca.sasapay_account_status,
+              sasapay.id AS applicant_detail_id
        FROM customer_applications ca
        LEFT JOIN customer_applicant_details sasapay
          ON sasapay.customer_application_id = ca.id
@@ -571,10 +600,18 @@ export class SasaPayKycService {
       application.applicant_detail_id,
       'job_worker',
       {
+        submissionStatus: data.submissionStatus,
+        sasapayRequestId: data.sasapayRequestId || application.sasapay_request_id || undefined,
+        uploadedDocuments: data.uploadedDocuments,
         metadata: {
-          jobType: 'sasapay_waas_kyc_upload',
-          jobUuid,
+          ...data.metadata,
+          jobType: typeof data.metadata?.jobType === 'string'
+            ? data.metadata.jobType
+            : 'sasapay_waas_kyc_upload',
+          jobUuid: jobUuid || null,
           submissionId: submissionId || null,
+          accountNumber: application.sasapay_account_number,
+          accountStatus: application.sasapay_account_status,
         },
       },
       true,

@@ -313,7 +313,7 @@ CREATE TABLE IF NOT EXISTS sasapay_kyc_submission_log (
         event_type IN (
             'submission_created', 'documents_uploaded', 'documents_updated',
             'submitted_for_review', 'admin_approved', 'admin_rejected',
-            'queued_for_psp', 'psp_upload_started', 'psp_upload_failed',
+            'queued_for_psp', 'psp_upload_started', 'psp_upload_succeeded', 'psp_upload_failed',
             'psp_callback_received', 'psp_approved', 'psp_rejected'
         )
     ),
