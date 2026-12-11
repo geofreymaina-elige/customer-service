@@ -179,6 +179,8 @@ Allows customers to upload required document images for re-verification and comp
 - Use \`multipart/form-data\` encoding
 - Field names MUST match document types \`document_front\`, \`document_back\`, \`selfie\`
 - Upload all required documents for your document type
+- If no SasaPay submission exists yet, this request creates one from the customer's applicant details and active document policy
+- An existing submission in another status is not reopened by this endpoint
 - Once all documents are uploaded, the submission is **automatically submitted for review**
 
 **Upload Flow**

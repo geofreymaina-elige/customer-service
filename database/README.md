@@ -188,7 +188,20 @@ The migration directory contains the fresh-database schema and incremental migra
 SasaPay callback receipts, KYC upload success timeline events, and repeated audit-event support
 are added by migrations `005_sasapay_kyc_callback_receipts.sql`,
 `006_sasapay_kyc_upload_success_event.sql`, and
-`007_allow_repeated_sasapay_kyc_audit_events.sql`.
+`007_allow_repeated_sasapay_kyc_audit_events.sql`. Migration
+`008_customer_onboarding_listing_view.sql` creates the
+`public.sasapay_submitted_onboarding_applications_v` view for a lean listing of SasaPay onboarding
+applications with submission evidence (a submission timestamp, SasaPay request ID, or a
+submitted-or-later KYC workflow status).
+
+Query the view with an explicit order; it returns one row per applicant-detail record and repeats
+the latest onboarding job for that customer where applicable:
+
+```sql
+SELECT *
+FROM public.sasapay_submitted_onboarding_applications_v
+ORDER BY customer_id, applicant_detail_id;
+```
 
 ## Support
 

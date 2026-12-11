@@ -1,6 +1,9 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
 const { test } = require('node:test');
 const { SasaPayKycService } = require('../dist/src/modules/onboarding/services/sasapay-kyc.service.js');
 const { OnboardingController } = require('../dist/src/modules/onboarding/controllers/onboarding.controller.js');
@@ -181,6 +184,112 @@ test('KYC upload timeline events append separate rows with their actual event ty
     'psp_upload_succeeded',
   ]);
   assert.ok(inserts.every(({ sql }) => sql.includes('INSERT INTO sasapay_kyc_submission_log')));
+});
+
+test('customer image upload creates a missing SasaPay KYC submission from the active policy', async () => {
+  const queries = [];
+  const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'sasapay-kyc-upload-'));
+  const service = Object.create(SasaPayKycService.prototype);
+  service.config = { get: () => true };
+  service.imageRoot = tempDirectory;
+  service.maxUploadBytes = 20 * 1024 * 1024;
+  service.ensureEnabled = () => {};
+  service.getCustomerApplicationAndDocument = async () => ({
+    id: 21,
+    customer_id: 8,
+    astpp_id: 31553,
+    identity_document_type: 'national_id',
+    name: 'Test Customer',
+    identity_document_number: '12345678',
+    issuing_country: 'KEN',
+    images: [],
+  });
+  service.logSubmissionEvent = async () => {};
+  service.sasaPayLogger = { logImageUpload: () => {} };
+  service.getCurrentStatus = async () => ({
+    submissionId: 34,
+    status: 'awaiting_documents',
+    requiredDocuments: ['document_back', 'selfie'],
+  });
+  service.db = {
+    queryOne: async (sql, params) => {
+      queries.push({ sql, params });
+      if (sql.includes('accepted_mime_types')) {
+        return queries.filter(({ sql: query }) => query.includes('accepted_mime_types')).length === 1
+          ? null
+          : {
+            id: 34,
+            customer_application_id: 21,
+            required_documents: ['document_front', 'document_back'],
+            sasapay_submission_status: 'awaiting_documents',
+            images: [],
+            matched_policy_id: 5,
+            accepted_mime_types: ['image/jpeg'],
+            max_file_size_bytes: 1024,
+          };
+      }
+      if (sql.includes('SELECT id, sasapay_submission_status')) return null;
+      if (sql.includes('FROM document_policies')) {
+        return { id: 5, version: 1, required_documents: ['document_front', 'document_back'] };
+      }
+      if (sql.includes("sasapay_submission_status = 'psp_approved'")) return null;
+      if (sql.includes('sasapay_submission_status IN')) return null;
+      if (sql.includes('INSERT INTO customer_applicant_details')) return { id: 34 };
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+    query: async (sql, params) => {
+      queries.push({ sql, params });
+      return { rows: [] };
+    },
+  };
+
+  try {
+    const result = await service.uploadImages(8, [{
+      fieldname: 'document_front',
+      originalname: 'front.jpg',
+      mimetype: 'image/jpeg',
+      size: 3,
+      buffer: Buffer.from([0xff, 0xd8, 0xff]),
+    }]);
+
+    const insert = queries.find(({ sql }) => sql.includes('INSERT INTO customer_applicant_details'));
+    assert.ok(insert);
+    assert.match(insert.sql, /ON CONFLICT \(customer_application_id, application_type\) DO NOTHING/);
+    assert.equal(insert.params[0], 21);
+    assert.equal(insert.params[1], 8);
+    assert.equal(insert.params[2], 31553);
+    assert.deepEqual(insert.params[13], ['document_front', 'document_back', 'selfie']);
+    assert.deepEqual(result.uploadedDocuments, ['document_front']);
+    assert.equal(result.submission.submissionId, 34);
+  } finally {
+    await fs.rm(tempDirectory, { recursive: true, force: true });
+  }
+});
+
+test('customer upload bootstrap does not reopen an existing non-uploadable submission', async () => {
+  const queries = [];
+  const service = Object.create(SasaPayKycService.prototype);
+  service.config = { get: () => true };
+  service.db = {
+    queryOne: async (sql) => {
+      queries.push(sql);
+      if (sql.includes('SELECT id, sasapay_submission_status')) {
+        return { id: 34, sasapay_submission_status: 'psp_rejected' };
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+  };
+  service.getCustomerApplicationAndDocument = async () => ({ id: 21 });
+
+  const result = await service.ensureSystemCase(
+    8,
+    'Customer initiated SasaPay KYC document upload.',
+    true,
+    true,
+  );
+
+  assert.equal(result, null);
+  assert.equal(queries.length, 1);
 });
 
 test('SasaPay rejection reopens a replacement request even after a prior approved submission', async () => {

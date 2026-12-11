@@ -283,13 +283,34 @@ export class SasaPayKycService {
   }
 
   /**
-   * Create or update sasapay_kyc applicant details when an admin requests re-upload
+   * Create or update SasaPay applicant details; customer upload bootstrap is create-only.
    */
-  async ensureSystemCase(customerId: number, reason: string, requireAllPolicyDocuments = false) {
+  async ensureSystemCase(
+    customerId: number,
+    reason: string,
+    requireAllPolicyDocuments = false,
+    createOnlyIfMissing = false,
+  ) {
     if (!this.config.get<boolean>('sasapay.kycEnabled')) return null;
 
     const application = await this.getCustomerApplicationAndDocument(customerId);
     if (!application) return null;
+
+    if (createOnlyIfMissing) {
+      const existingSubmission = await this.db.queryOne(
+        `SELECT id, sasapay_submission_status
+         FROM customer_applicant_details
+         WHERE customer_application_id = $1
+           AND application_type = 'sasapay_kyc'
+         LIMIT 1`,
+        [application.id],
+      );
+      if (existingSubmission) {
+        return existingSubmission.sasapay_submission_status === 'awaiting_documents'
+          ? existingSubmission.id
+          : null;
+      }
+    }
 
     const policy = await this.db.queryOne(
       `SELECT id, version, required_documents
@@ -341,6 +362,11 @@ export class SasaPayKycService {
       [application.id],
     );
     if (openSubmission) {
+      if (createOnlyIfMissing) {
+        return openSubmission.sasapay_submission_status === 'awaiting_documents'
+          ? openSubmission.id
+          : null;
+      }
       if (requireAllPolicyDocuments) {
         await this.db.query(
           `UPDATE customer_applicant_details
@@ -355,6 +381,18 @@ export class SasaPayKycService {
       return openSubmission.id;
     }
 
+    const conflictAction = createOnlyIfMissing
+      ? 'DO NOTHING'
+      : `DO UPDATE SET
+           identity_document_type = EXCLUDED.identity_document_type,
+           identity_document_number = EXCLUDED.identity_document_number,
+           policy_id = EXCLUDED.policy_id,
+           policy_version = EXCLUDED.policy_version,
+           sasapay_submission_status = 'awaiting_documents',
+           required_documents = EXCLUDED.required_documents,
+           images = '[]'::jsonb,
+           updated_at = NOW()`;
+
     // Create or update sasapay_kyc applicant details
     const detail = await this.db.queryOne(
       `INSERT INTO customer_applicant_details (
@@ -365,15 +403,7 @@ export class SasaPayKycService {
          created_at, updated_at
        )
        VALUES ($1, $2, $3, 'sasapay_kyc', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'awaiting_documents', $14, NOW(), NOW())
-       ON CONFLICT (customer_application_id, application_type) DO UPDATE SET
-         identity_document_type = EXCLUDED.identity_document_type,
-         identity_document_number = EXCLUDED.identity_document_number,
-         policy_id = EXCLUDED.policy_id,
-         policy_version = EXCLUDED.policy_version,
-         sasapay_submission_status = 'awaiting_documents',
-         required_documents = EXCLUDED.required_documents,
-         images = '[]'::jsonb,
-         updated_at = NOW()
+       ON CONFLICT (customer_application_id, application_type) ${conflictAction}
        RETURNING id`,
       [
         application.id,
@@ -392,6 +422,19 @@ export class SasaPayKycService {
         requiredDocuments,
       ],
     );
+    if (!detail && createOnlyIfMissing) {
+      const concurrentSubmission = await this.db.queryOne(
+        `SELECT id, sasapay_submission_status
+         FROM customer_applicant_details
+         WHERE customer_application_id = $1
+           AND application_type = 'sasapay_kyc'
+         LIMIT 1`,
+        [application.id],
+      );
+      return concurrentSubmission?.sasapay_submission_status === 'awaiting_documents'
+        ? concurrentSubmission.id
+        : null;
+    }
 
     // Log submission creation
     await this.logSubmissionEvent(
@@ -699,12 +742,12 @@ export class SasaPayKycService {
     this.ensureEnabled();
     if (!files.length) throw new BadRequestException('At least one required image must be provided.');
 
-    const submission = await this.db.queryOne(
+    const findSubmission = () => this.db.queryOne(
       `SELECT cad.id, cad.customer_application_id, cad.required_documents, cad.sasapay_submission_status,
-              cad.images, p.accepted_mime_types, p.max_file_size_bytes
+              cad.images, p.id AS matched_policy_id, p.accepted_mime_types, p.max_file_size_bytes
        FROM customer_applicant_details cad
        JOIN customer_applications ca ON ca.id = cad.customer_application_id
-       JOIN document_policies p ON p.id = cad.policy_id
+       LEFT JOIN document_policies p ON p.id = cad.policy_id
        WHERE ca.customer_id = $1
          AND cad.application_type = 'sasapay_kyc'
          AND cad.sasapay_submission_status = 'awaiting_documents'
@@ -712,7 +755,20 @@ export class SasaPayKycService {
        LIMIT 1`,
       [customerId],
     );
+    let submission = await findSubmission();
+    if (!submission) {
+      await this.ensureSystemCase(
+        customerId,
+        'Customer initiated SasaPay KYC document upload.',
+        true,
+        true,
+      );
+      submission = await findSubmission();
+    }
     if (!submission) throw new NotFoundException('No active KYC submission awaiting documents was found.');
+    if (!submission.matched_policy_id) {
+      throw new ConflictException('Document requirements are not configured for this KYC submission.');
+    }
 
     const requiredDocuments = this.withRequiredSelfie(submission.required_documents);
     const acceptedMimeTypes = new Set<string>(submission.accepted_mime_types);
