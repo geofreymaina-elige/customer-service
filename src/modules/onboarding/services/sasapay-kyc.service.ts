@@ -337,19 +337,32 @@ export class SasaPayKycService {
         [application.id],
       );
       if (existingSubmission) {
-        if (existingSubmission.sasapay_submission_status !== 'awaiting_documents') return null;
-        if (!documentType) return existingSubmission.id;
+        if (!documentType) {
+          return existingSubmission.sasapay_submission_status === 'awaiting_documents'
+            ? existingSubmission.id
+            : null;
+        }
 
         const existingImages = Array.isArray(existingSubmission.images)
           ? existingSubmission.images
           : [];
         if (
-          existingImages.length > 0
+          existingSubmission.sasapay_submission_status === 'awaiting_documents'
+          && existingImages.length > 0
           && existingSubmission.identity_document_type?.toUpperCase() !== submissionIdentityDocumentType
         ) {
           throw new ConflictException(
             'The document type cannot be changed after images have been uploaded. Contact support to restart the submission.',
           );
+        }
+
+        if (
+          existingSubmission.sasapay_submission_status !== 'awaiting_documents'
+          && !['psp_rejected', 'rejected', 'awaiting_requirements'].includes(
+            existingSubmission.sasapay_submission_status,
+          )
+        ) {
+          return null;
         }
 
         const updatedSubmission = await this.db.queryOne(
@@ -358,10 +371,34 @@ export class SasaPayKycService {
                policy_id = $2,
                policy_version = $3,
                required_documents = $4,
+               sasapay_submission_status = 'awaiting_documents',
+               images = CASE
+                 WHEN $6 = 'awaiting_documents' THEN images
+                 ELSE '[]'::jsonb
+               END,
+               review_status = CASE
+                 WHEN $6 = 'awaiting_documents' THEN review_status
+                 ELSE NULL
+               END,
+               review_decision = CASE
+                 WHEN $6 = 'awaiting_documents' THEN review_decision
+                 ELSE NULL
+               END,
+               reviewed_by = CASE
+                 WHEN $6 = 'awaiting_documents' THEN reviewed_by
+                 ELSE NULL
+               END,
+               reviewed_at = CASE
+                 WHEN $6 = 'awaiting_documents' THEN reviewed_at
+                 ELSE NULL
+               END,
+               review_reason = CASE
+                 WHEN $6 = 'awaiting_documents' THEN review_reason
+                 ELSE NULL
+               END,
                updated_at = NOW()
            WHERE id = $5
              AND application_type = 'sasapay_kyc'
-             AND sasapay_submission_status = 'awaiting_documents'
            RETURNING id`,
           [
             submissionIdentityDocumentType,
@@ -369,9 +406,30 @@ export class SasaPayKycService {
             policy.version,
             policyDocuments,
             existingSubmission.id,
+            existingSubmission.sasapay_submission_status,
           ],
         );
-        return updatedSubmission?.id || null;
+        if (!updatedSubmission) return null;
+
+        await this.logSubmissionEvent(
+          'submission_reopened',
+          application.id,
+          updatedSubmission.id,
+          `customer_${customerId}`,
+          {
+            submissionStatus: 'awaiting_documents',
+            metadata: {
+              reason,
+              previousStatus: existingSubmission.sasapay_submission_status,
+              documentType: submissionIdentityDocumentType,
+              requiredDocuments: policyDocuments,
+              reusedExistingSubmission: true,
+              customerSelectedDocumentType: documentType,
+              documentNumberPreserved: true,
+            },
+          },
+        );
+        return updatedSubmission.id;
       }
     }
 

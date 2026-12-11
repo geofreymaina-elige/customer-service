@@ -350,6 +350,7 @@ test('customer upload bootstrap does not reopen an existing non-uploadable submi
 
 test('selected passport type updates an awaiting submission without overwriting its document number', async () => {
   const updates = [];
+  const loggedEvents = [];
   const service = Object.create(SasaPayKycService.prototype);
   service.config = { get: () => true };
   service.db = {
@@ -378,6 +379,9 @@ test('selected passport type updates an awaiting submission without overwriting 
     identity_document_type: 'SERVICE_CARD',
     images: [],
   });
+  service.logSubmissionEvent = async (eventName, applicationId, submissionId, triggeredBy, data) => {
+    loggedEvents.push({ eventName, applicationId, submissionId, triggeredBy, data });
+  };
 
   const submissionId = await service.ensureSystemCase(
     8,
@@ -393,6 +397,71 @@ test('selected passport type updates an awaiting submission without overwriting 
   assert.deepEqual(updates[0].params[3], ['document_front', 'selfie']);
   assert.equal(updates[0].params[4], 34);
   assert.equal(/identity_document_number/.test(updates[0].sql), false);
+  assert.equal(loggedEvents.length, 1);
+  assert.equal(loggedEvents[0].eventName, 'submission_reopened');
+});
+
+test('rejected KYC submission is reopened for a newly selected supported document type', async () => {
+  const updates = [];
+  const loggedEvents = [];
+  const service = Object.create(SasaPayKycService.prototype);
+  service.config = { get: () => true };
+  service.db = {
+    queryOne: async (sql, params) => {
+      if (sql.includes('FROM document_policies')) {
+        return { id: 5, version: 1, required_documents: ['document_front', 'document_back', 'selfie'] };
+      }
+      if (sql.includes('SELECT id, sasapay_submission_status, identity_document_type, images')) {
+        return {
+          id: 34,
+          sasapay_submission_status: 'psp_rejected',
+          identity_document_type: 'SERVICE_CARD',
+          images: [{
+            type: 'document_front',
+            filename: 'old-front.jpg',
+          }],
+        };
+      }
+      if (sql.includes('UPDATE customer_applicant_details')) {
+        updates.push({ sql, params });
+        return { id: 34 };
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+  };
+  service.getCustomerApplicationAndDocument = async () => ({
+    id: 21,
+    customer_id: 8,
+    astpp_id: 31553,
+    identity_document_type: 'SERVICE_CARD',
+    identity_document_number: '12345678',
+    images: [],
+  });
+  service.logSubmissionEvent = async (eventName, applicationId, submissionId, triggeredBy, data) => {
+    loggedEvents.push({ eventName, applicationId, submissionId, triggeredBy, data });
+  };
+
+  const submissionId = await service.ensureSystemCase(
+    8,
+    'Customer selected a supported replacement document.',
+    true,
+    true,
+    'national_id',
+  );
+
+  assert.equal(submissionId, 34);
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].params[0], 'NATIONAL_ID');
+  assert.deepEqual(updates[0].params[3], ['document_front', 'document_back', 'selfie']);
+  assert.equal(updates[0].params[5], 'psp_rejected');
+  assert.match(updates[0].sql, /sasapay_submission_status = 'awaiting_documents'/);
+  assert.match(updates[0].sql, /images = CASE/);
+  assert.equal(/identity_document_number/.test(updates[0].sql), false);
+  assert.equal(loggedEvents.length, 1);
+  assert.equal(loggedEvents[0].eventName, 'submission_reopened');
+  assert.equal(loggedEvents[0].submissionId, 34);
+  assert.equal(loggedEvents[0].data.metadata.reusedExistingSubmission, true);
+  assert.equal(loggedEvents[0].data.metadata.documentNumberPreserved, true);
 });
 
 test('requirements expose type-specific SasaPay image fields', async () => {
