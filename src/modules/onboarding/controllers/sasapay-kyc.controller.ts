@@ -16,6 +16,7 @@ import {
   ApiSecurity,
   ApiConsumes,
   ApiBody,
+  ApiExcludeEndpoint,
 } from '@nestjs/swagger';
 import { AuthGuard } from '../../../core/auth/auth.guard';
 import { CurrentUser, AuthenticatedUser } from '../../../core/auth/current-user.decorator';
@@ -96,6 +97,7 @@ Returns all available secondary KYC document types and requirements for customer
   }
 
   @Get(['submissions/status', 'submissions/current'])
+  @ApiExcludeEndpoint()
   @ApiOperation({
     summary: 'Get current KYC submission status',
     description: `
@@ -175,41 +177,24 @@ Available at both \`GET /api/v2/customers/kyc/submissions/current\` and the lega
   @ApiOperation({
     summary: 'Upload KYC document images (Secondary KYC)',
     description: `
-Secondary KYC image upload for customers whose KYC was rejected for SasaPay KYC fitness.
-Allows customers to upload required document images for re-verification and compliance review.
+Upload secondary KYC images for review.
 
-**Important**
-- Use \`multipart/form-data\` encoding
-- Include \`document_type\`: \`national_id\`, \`passport\`, or \`alien_id\`
-- \`documentType\` and \`type\` are accepted as compatibility aliases
-- Field names MUST match document types \`document_front\`, \`document_back\`, \`selfie\`
-- Required files: national ID = front, back, selfie; passport and alien ID = front and selfie
-- The customer's document number is not changed by this upload; an administrator updates it during review
-- If no submission exists, this request creates one. An existing reviewable submission is reused.
-- Approved or active processing submissions reject new images
-- Uploads are stored for review; this endpoint does not enqueue a SasaPay onboarding or image-upload job
-- Once all documents are uploaded, the submission is **automatically submitted for review**
+**Payload**
+- Send \`multipart/form-data\`.
+- Send \`document_type\` as \`national_id\`, \`passport\`, or \`alien_id\`.
+- National ID: send \`document_front\`, \`document_back\`, and \`selfie\`.
+- Passport or Alien ID: send \`document_front\` and \`selfie\`.
+- Maximum 3 files, 20 MB per file.
+- Accepted formats: JPEG, PNG, and WebP.
+- \`documentType\` and \`type\` are compatibility aliases.
 
 **Upload Flow**
 1. Get requirements from \`GET /api/v2/customers/kyc/requirements\`
-2. Capture/select images from device
-3. Upload images with correct field names
-4. Check status with \`GET /api/v2/customers/kyc/submissions/status\`
-5. System auto-submits when all docs uploaded
+2. Upload the required fields for the selected document type.
+3. A partial upload remains awaiting additional documents.
+4. Uploading all required documents submits the KYC for review.
 
-**Image Requirements**
-- **Formats** JPEG, PNG, WebP
-- **Max Size** 20MB per image
-- **Max Files** 3 files per request
-- **Quality** Clear, readable, well-lit photos
-- **Content** Full document visible, no glare or blur
-
-**Field Names** (use these as form field names)
-- \`document_type\` - Identity document type: \`national_id\`, \`passport\`, or \`alien_id\`
-- \`documentType\` / \`type\` - Compatibility aliases
-- \`document_front\` - Front of ID/passport
-- \`document_back\` - Back of national ID only
-- \`selfie\` - Passport photo/selfie
+Approved or active processing submissions do not accept new images.
     `,
   })
   @ApiConsumes('multipart/form-data')
