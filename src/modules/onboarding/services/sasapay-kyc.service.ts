@@ -412,10 +412,8 @@ export class SasaPayKycService {
           ) {
             throw new ConflictException({
               code: 'KYC_DOCUMENT_TYPE_ALREADY_PARTIAL',
-              message: 'The document type cannot be changed after images have been uploaded. Use the remaining required image fields or contact support to restart the submission.',
-              errors: [
-                `Uploaded images exist for ${existingSubmission.identity_document_type}.`,
-              ],
+              message: 'Images have already been submitted. The document type cannot be changed.',
+              errors: [],
             });
           }
 
@@ -1028,7 +1026,13 @@ export class SasaPayKycService {
     
     for (const file of files) {
       const documentType = file.fieldname as KycDocumentType;
-      if (existingTypes.has(documentType)) throw new ConflictException(`An image of type ${documentType} is already uploaded.`);
+      if (existingTypes.has(documentType)) {
+        throw new ConflictException({
+          code: 'KYC_IMAGE_ALREADY_UPLOADED',
+          message: 'This image has already been uploaded.',
+          errors: [],
+        });
+      }
       if (file.size <= 0 || file.size > Math.min(submission.max_file_size_bytes, this.maxUploadBytes)) {
         throw new BadRequestException(`Image size exceeds the allowed limit for ${documentType}.`);
       }
@@ -1113,7 +1117,8 @@ export class SasaPayKycService {
         if (duplicateType) {
           throw new ConflictException({
             code: 'KYC_IMAGE_ALREADY_UPLOADED',
-            message: `An image of type ${duplicateType} is already uploaded.`,
+            message: 'This image has already been uploaded.',
+            errors: [],
           });
         }
 

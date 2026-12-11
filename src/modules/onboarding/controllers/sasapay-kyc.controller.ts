@@ -365,8 +365,21 @@ Allows customers to upload required document images for re-verification and comp
     schema: {
       example: {
         success: false,
-        message: 'An image of type document_front is already uploaded.',
-        code: 'CONFLICT'
+        message: 'This image has already been uploaded.',
+        code: 'KYC_IMAGE_ALREADY_UPLOADED',
+        errors: []
+      }
+    }
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Conflict - Document type cannot change after images were submitted',
+    schema: {
+      example: {
+        success: false,
+        message: 'Images have already been submitted. The document type cannot be changed.',
+        code: 'KYC_DOCUMENT_TYPE_ALREADY_PARTIAL',
+        errors: []
       }
     }
   })
