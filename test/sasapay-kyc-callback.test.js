@@ -155,6 +155,34 @@ test('KYC job submission is recorded in the SasaPay submission history', async (
   assert.equal(JSON.parse(inserts[1].params[13]).attempts, 3);
 });
 
+test('KYC upload timeline events append separate rows with their actual event types', async () => {
+  const inserts = [];
+  const service = Object.create(SasaPayKycService.prototype);
+  service.db = {
+    queryOne: async () => ({
+      id: 21,
+      applicant_detail_id: 34,
+      sasapay_request_id: 'request-1',
+      sasapay_account_number: '2130019',
+      sasapay_account_status: 'AWAITING_KYC_UPLOAD',
+    }),
+    query: async (sql, params) => {
+      inserts.push({ sql, params });
+      return { rows: [] };
+    },
+  };
+
+  await service.recordKycJobEvent(8, 'psp_upload_started', 'job-uuid', '34');
+  await service.recordKycJobEvent(8, 'psp_upload_succeeded', 'job-uuid', '34');
+
+  assert.equal(inserts.length, 2);
+  assert.deepEqual(inserts.map(({ params }) => params[2]), [
+    'psp_upload_started',
+    'psp_upload_succeeded',
+  ]);
+  assert.ok(inserts.every(({ sql }) => sql.includes('INSERT INTO sasapay_kyc_submission_log')));
+});
+
 test('SasaPay rejection reopens a replacement request even after a prior approved submission', async () => {
   const queries = [];
   const service = Object.create(SasaPayKycService.prototype);

@@ -595,7 +595,7 @@ export class SasaPayKycService {
     }
 
     await this.logSubmissionEvent(
-      'queued_for_psp',
+      eventType,
       application.id,
       application.applicant_detail_id,
       'job_worker',
