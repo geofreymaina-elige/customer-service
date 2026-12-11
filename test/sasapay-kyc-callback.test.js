@@ -32,23 +32,17 @@ test('KYC upload accepts document_type and both compatibility aliases', async ()
 
   await controller.uploadImages(
     { id: 8 },
-    'passport',
-    'national_id',
-    'alien_id',
+    { body: { document_type: 'passport', documentType: 'national_id', type: 'alien_id' } },
     [{ fieldname: 'document_front' }],
   );
   await controller.uploadImages(
     { id: 8 },
-    undefined,
-    'national_id',
-    'alien_id',
+    { body: { documentType: 'national_id', type: 'alien_id' } },
     [{ fieldname: 'document_front' }],
   );
   await controller.uploadImages(
     { id: 8 },
-    undefined,
-    undefined,
-    'alien_id',
+    { body: { type: 'alien_id' } },
     [{ fieldname: 'document_front' }],
   );
 

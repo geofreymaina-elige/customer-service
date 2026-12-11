@@ -1126,7 +1126,10 @@ export class SasaPayKycService {
   }
 
   private normalizeSasaPayDocumentType(documentType?: string): SasaPayDocumentType {
-    const normalized = documentType?.trim().toLowerCase();
+    const normalized = documentType
+      ?.trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
     const supportedType = SASAPAY_ACCEPTED_DOCUMENT_TYPES.find((type) => type === normalized);
     if (!supportedType) {
       throw new BadRequestException({

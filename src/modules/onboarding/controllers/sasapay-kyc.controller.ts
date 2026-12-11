@@ -1,13 +1,14 @@
 import {
-  Body,
   Controller,
   Get,
   Post,
+  Req,
   UploadedFiles,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { AnyFilesInterceptor } from '@nestjs/platform-express';
+import { Request } from 'express';
 import {
   ApiTags,
   ApiOperation,
@@ -334,16 +335,20 @@ Allows customers to upload required document images for re-verification and comp
   }))
   async uploadImages(
     @CurrentUser() user: AuthenticatedUser,
-    @Body('document_type') canonicalDocumentType: string,
-    @Body('documentType') documentType: string,
-    @Body('type') legacyType: string,
+    @Req() request: Request,
     @UploadedFiles() files: UploadedKycFile[],
   ) {
+    const payload = (request.body || {}) as Record<string, unknown>;
+    const documentType =
+      typeof payload.document_type === 'string' ? payload.document_type
+      : typeof payload.documentType === 'string' ? payload.documentType
+      : typeof payload.type === 'string' ? payload.type
+      : undefined;
     return {
       success: true,
       data: await this.sasaPayKyc.uploadImages(
         user.id,
-        canonicalDocumentType || documentType || legacyType,
+        documentType,
         files || [],
       ),
     };
