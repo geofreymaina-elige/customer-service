@@ -179,7 +179,8 @@ Allows customers to upload required document images for re-verification and comp
 
 **Important**
 - Use \`multipart/form-data\` encoding
-- Include \`documentType\`: \`national_id\`, \`passport\`, or \`alien_id\`
+- Include \`document_type\`: \`national_id\`, \`passport\`, or \`alien_id\`
+- \`documentType\` and \`type\` are accepted as compatibility aliases
 - Field names MUST match document types \`document_front\`, \`document_back\`, \`selfie\`
 - Required files: national ID = front, back, selfie; passport and alien ID = front and selfie
 - The customer's document number is not changed by this upload; an administrator updates it during review
@@ -203,7 +204,8 @@ Allows customers to upload required document images for re-verification and comp
 - **Content** Full document visible, no glare or blur
 
 **Field Names** (use these as form field names)
-- \`documentType\` - Identity document type: \`national_id\`, \`passport\`, or \`alien_id\`
+- \`document_type\` - Identity document type: \`national_id\`, \`passport\`, or \`alien_id\`
+- \`documentType\` / \`type\` - Compatibility aliases
 - \`document_front\` - Front of ID/passport
 - \`document_back\` - Back of national ID only
 - \`selfie\` - Passport photo/selfie
@@ -214,12 +216,22 @@ Allows customers to upload required document images for re-verification and comp
     description: 'KYC document images (document_front, document_back, selfie)',
     schema: {
       type: 'object',
-      required: ['documentType'],
+      required: [],
       properties: {
+        document_type: {
+          type: 'string',
+          enum: ['national_id', 'passport', 'alien_id'],
+          description: 'Canonical identity document type.',
+        },
         documentType: {
           type: 'string',
           enum: ['national_id', 'passport', 'alien_id'],
-          description: 'Identity document type. Required image fields depend on this value.',
+          description: 'Compatibility alias for document_type.',
+        },
+        type: {
+          type: 'string',
+          enum: ['national_id', 'passport', 'alien_id'],
+          description: 'Compatibility alias for document_type.',
         },
         document_front: {
           type: 'string',
@@ -322,12 +334,18 @@ Allows customers to upload required document images for re-verification and comp
   }))
   async uploadImages(
     @CurrentUser() user: AuthenticatedUser,
+    @Body('document_type') canonicalDocumentType: string,
     @Body('documentType') documentType: string,
+    @Body('type') legacyType: string,
     @UploadedFiles() files: UploadedKycFile[],
   ) {
     return {
       success: true,
-      data: await this.sasaPayKyc.uploadImages(user.id, documentType, files || []),
+      data: await this.sasaPayKyc.uploadImages(
+        user.id,
+        canonicalDocumentType || documentType || legacyType,
+        files || [],
+      ),
     };
   }
 }

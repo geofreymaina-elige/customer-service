@@ -20,6 +20,45 @@ test('current KYC submission route is available at current and legacy status pat
   );
 });
 
+test('KYC upload accepts document_type and both compatibility aliases', async () => {
+  const received = [];
+  const controller = Object.create(SasaPayKycController.prototype);
+  controller.sasaPayKyc = {
+    uploadImages: async (...args) => {
+      received.push(args);
+      return { uploadedDocuments: ['document_front'] };
+    },
+  };
+
+  await controller.uploadImages(
+    { id: 8 },
+    'passport',
+    'national_id',
+    'alien_id',
+    [{ fieldname: 'document_front' }],
+  );
+  await controller.uploadImages(
+    { id: 8 },
+    undefined,
+    'national_id',
+    'alien_id',
+    [{ fieldname: 'document_front' }],
+  );
+  await controller.uploadImages(
+    { id: 8 },
+    undefined,
+    undefined,
+    'alien_id',
+    [{ fieldname: 'document_front' }],
+  );
+
+  assert.deepEqual(received.map(([customerId, documentType]) => [customerId, documentType]), [
+    [8, 'passport'],
+    [8, 'national_id'],
+    [8, 'alien_id'],
+  ]);
+});
+
 test('SasaPay rejection callback moves the customer application to pending admin review', async () => {
   const updates = [];
   const controller = Object.create(OnboardingController.prototype);

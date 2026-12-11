@@ -8334,6 +8334,12 @@
                   "mode": "formdata",
                   "formdata": [
                     {
+                      "key": "document_type",
+                      "value": "national_id",
+                      "type": "text",
+                      "description": "Supported types: national_id, passport, alien_id"
+                    },
+                    {
                       "key": "document_front",
                       "type": "file",
                       "src": [],
