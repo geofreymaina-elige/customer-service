@@ -312,6 +312,22 @@ test('onboarding next actions use the app workflow actions without returning nul
       expected: 'wait_for_update',
     },
     {
+      name: 'keeps an approved application pending while SasaPay awaits approval',
+      input: {
+        application: {
+          kyc_status: 'approved',
+          sasapay_account_status: 'AWAITING_APPROVAL',
+          sasapay_account_number: '2130019',
+        },
+        wallet: { uuid: 'wallet-id', status: 'active' },
+        pinSet: true,
+        activeDevice: true,
+      },
+      expected: 'wait_for_update',
+      expectedApplicationStatus: 'pending',
+      expectedMessage: 'Pending approval',
+    },
+    {
       name: 'requests PIN setup only for an approved active wallet without a PIN',
       input: {
         application: { kyc_status: 'approved', sasapay_account_number: '1881181' },
@@ -597,4 +613,37 @@ test('device onboarding response message matches onboarding status when OTP veri
   );
   assert.equal(response.data.otpPending, true);
   assert.equal('statusMessage' in response.data, false);
+});
+
+test('device onboarding reports pending SasaPay approval without changing its response shape', async () => {
+  const astppCustomer = {
+    accountId: 31553,
+    accountNumber: '254700000001',
+    firstName: 'Ada',
+    lastName: 'Customer',
+    applicationStatus: 2,
+  };
+  const { service } = createOnboardingService({
+    astppCustomer,
+    onboardingStatus: {
+      applicationStatus: 'pending',
+      application: { sasapayAccountStatus: 'AWAITING_APPROVAL' },
+      wallet: { status: 'active' },
+      message: 'Pending approval',
+      requiredDocuments: [],
+      nextAction: { type: 'wait_for_update' },
+    },
+  });
+  const controller = Object.create(OnboardingController.prototype);
+  controller.onboardingService = service;
+  controller.messages = new MessageService();
+
+  const response = await controller.onboardUserDevice(
+    { astpp_id: '31553' },
+    { headers: {}, ip: '127.0.0.1' },
+  );
+
+  assert.equal(response.message, 'Pending approval');
+  assert.equal(response.data.otpPending, false);
+  assert.equal('nextAction' in response.data, false);
 });

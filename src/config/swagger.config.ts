@@ -161,7 +161,7 @@ Authorization: Bearer transaction_token
 **Authentication** X-API-Key + X-Astpp-Token
 
 **Response determines next action**
-- Top-level \`message\` provides a short status summary. Until the application is approved it reflects application/KYC status, such as \`Pending approval\` or \`KYC details required\`; after approval it reflects wallet status, such as \`Wallet active\` or \`Wallet locked\`.
+- Top-level \`message\` provides a short status summary. Until the application is approved it reflects application/KYC status, such as \`Pending approval\` or \`KYC details required\`. If SasaPay still reports \`AWAITING_APPROVAL\`, it remains \`Pending approval\`; otherwise, after approval it reflects wallet status, such as \`Wallet active\` or \`Wallet locked\`.
 
 - \`nextAction.type: "wait_for_update"\` → Allow app preview while KYC is being processed.
 - \`nextAction.type: "start_onboarding"\` → Register or refresh the device session to begin onboarding

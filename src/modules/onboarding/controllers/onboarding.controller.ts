@@ -683,6 +683,30 @@ Success indicates wallet activation is being processed. Customer should wait bri
     const callbackAccountNumber = this.callbackValue(callbackPayload, 'account_number', 'accountNumber');
     const callbackAccountStatus = this.callbackValue(callbackPayload, 'account_status', 'accountStatus');
     const signedPaymentReference = this.callbackValue(callbackPayload, 'payment_reference', 'paymentReference');
+    const transactionCode = this.callbackValue(
+      callbackPayload,
+      'sasapay_transaction_code',
+      'sasapayTransactionCode',
+      'transactionCode',
+    );
+    const callbackReceipt = await this.db.query(
+      `INSERT INTO sasapay_kyc_callback_receipts (
+         account_number,
+         account_status,
+         payment_reference,
+         transaction_code,
+         callback_payload,
+         received_at
+       ) VALUES ($1, $2, $3, $4, $5::jsonb, NOW())
+       RETURNING id`,
+      [
+        callbackAccountNumber,
+        callbackAccountStatus || null,
+        signedPaymentReference || null,
+        transactionCode || null,
+        JSON.stringify(callbackPayload),
+      ],
+    );
 
     const application = await this.db.queryOne(
       `SELECT id, customer_id, kyc_status
@@ -703,6 +727,16 @@ Success indicates wallet activation is being processed. Customer should wait bri
         processed: false,
         message: 'Callback ignored because no confirmed wallet onboarding exists for this account.',
       };
+    }
+
+    const callbackReceiptId = callbackReceipt.rows[0]?.id;
+    if (callbackReceiptId) {
+      await this.db.query(
+        `UPDATE sasapay_kyc_callback_receipts
+         SET customer_application_id = $1
+         WHERE id = $2`,
+        [application.id, callbackReceiptId],
+      );
     }
 
     await this.db.query(

@@ -542,6 +542,45 @@ export class SasaPayKycService {
     return { processed: true, submissionId };
   }
 
+  async recordKycJobSubmission(
+    customerId: number,
+    jobUuid: string,
+    submissionId?: string,
+  ): Promise<void> {
+    const application = await this.db.queryOne<{
+      id: number;
+      applicant_detail_id: number | null;
+    }>(
+      `SELECT ca.id, sasapay.id AS applicant_detail_id
+       FROM customer_applications ca
+       LEFT JOIN customer_applicant_details sasapay
+         ON sasapay.customer_application_id = ca.id
+        AND sasapay.application_type = 'sasapay_kyc'
+        AND ($2::text IS NULL OR sasapay.id::text = $2)
+       WHERE ca.customer_id = $1
+       LIMIT 1`,
+      [customerId, submissionId || null],
+    );
+    if (!application) {
+      throw new Error(`Customer application was not found for SasaPay KYC job customer ${customerId}.`);
+    }
+
+    await this.logSubmissionEvent(
+      'queued_for_psp',
+      application.id,
+      application.applicant_detail_id,
+      'job_worker',
+      {
+        metadata: {
+          jobType: 'sasapay_waas_kyc_upload',
+          jobUuid,
+          submissionId: submissionId || null,
+        },
+      },
+      true,
+    );
+  }
+
   /**
    * Queue approved submissions for PSP upload
    */
@@ -938,6 +977,7 @@ export class SasaPayKycService {
       uploadedDocuments?: any[];
       metadata?: any;
     } = {},
+    required = false,
   ) {
     try {
       await this.db.query(
@@ -977,6 +1017,7 @@ export class SasaPayKycService {
         ],
       );
     } catch (error) {
+      if (required) throw error;
       // Don't fail the operation if logging fails, but log the error
       console.error('[SASAPAY-KYC] Failed to log submission event:', error);
     }

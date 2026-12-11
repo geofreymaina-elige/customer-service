@@ -71,7 +71,7 @@ Determines the customer's current onboarding state and returns the next action t
 - \`set_pin\` → Application is approved and wallet is active, but no PIN is set
 - \`make_transaction\` → Application is approved, wallet is active, and PIN/device are ready
 
-**Message** The top-level \`message\` is a short status summary. It reports application/KYC status until the application is approved; after approval, it reports wallet status (for example, \`Wallet active\` or \`Wallet locked\`).
+**Message** The top-level \`message\` is a short status summary. It reports application/KYC status until the application is approved. If SasaPay still reports \`AWAITING_APPROVAL\`, it remains \`Pending approval\`; otherwise, after approval, it reports wallet status (for example, \`Wallet active\` or \`Wallet locked\`).
 
 **Authentication** X-API-Key + X-Astpp-Token
 

@@ -18,7 +18,9 @@ test('SasaPay rejection callback moves the customer application to pending admin
     },
     query: async (sql, params) => {
       updates.push({ sql, params });
-      return { rows: [] };
+      return sql.includes('INSERT INTO sasapay_kyc_callback_receipts')
+        ? { rows: [{ id: 45 }] }
+        : { rows: [] };
     },
   };
   controller.sasaPayKyc = {
@@ -34,8 +36,10 @@ test('SasaPay rejection callback moves the customer application to pending admin
     { socket: {}, ip: '127.0.0.1' },
   );
 
-  assert.ok(updates[0].sql.includes("kyc_status = CASE WHEN $1 = 'REJECTED' THEN 'pending'"));
-  assert.deepEqual(updates[0].params, ['REJECTED', 21, null]);
+  const applicationUpdate = updates.find(({ sql }) => sql.includes('UPDATE customer_applications'));
+  assert.ok(applicationUpdate.sql.includes("kyc_status = CASE WHEN $1 = 'REJECTED' THEN 'pending'"));
+  assert.deepEqual(applicationUpdate.params, ['REJECTED', 21, null]);
+  assert.ok(updates.some(({ sql }) => sql.includes('INSERT INTO sasapay_kyc_callback_receipts')));
 });
 
 test('SasaPay rejection callback does not notify the customer before admin review', async () => {
@@ -101,6 +105,28 @@ test('SasaPay rejection is recorded for admin review without requesting customer
   assert.ok(events[0].includes("sasapay_submission_status = $1"));
   assert.ok(events[0].includes("review_status = CASE WHEN $1 = 'psp_rejected' THEN 'pending'"));
   assert.ok(events.includes('psp_rejected'));
+});
+
+test('KYC job submission is recorded in the SasaPay submission history', async () => {
+  const service = Object.create(SasaPayKycService.prototype);
+  service.db = {
+    queryOne: async () => ({ id: 21, applicant_detail_id: 34 }),
+  };
+  let logEntry;
+  service.logSubmissionEvent = async (...args) => { logEntry = args; };
+
+  await service.recordKycJobSubmission(8, 'job-uuid', '34');
+
+  assert.equal(logEntry[0], 'queued_for_psp');
+  assert.equal(logEntry[1], 21);
+  assert.equal(logEntry[2], 34);
+  assert.equal(logEntry[3], 'job_worker');
+  assert.deepEqual(logEntry[4].metadata, {
+    jobType: 'sasapay_waas_kyc_upload',
+    jobUuid: 'job-uuid',
+    submissionId: '34',
+  });
+  assert.equal(logEntry[5], true);
 });
 
 test('SasaPay rejection reopens a replacement request even after a prior approved submission', async () => {

@@ -89,6 +89,11 @@ export class JobsWorker implements OnModuleInit, OnModuleDestroy {
         case 'sasapay_waas_kyc_upload': {
           const payload = job.payload as OnboardingJobPayload;
           this.logger.log(`[WAAS JOB] Step 2+3 — KYC upload for customer ${payload.customerId}`);
+          await this.sasaPayKyc.recordKycJobSubmission(
+            payload.customerId,
+            job.uuid,
+            payload.submissionId,
+          );
 
           // Step 2: download images from the ASTPP image portal
           const stateAfterFetch = await this.waasOnboardingJob.step2_FetchKycImagesViaHttp(

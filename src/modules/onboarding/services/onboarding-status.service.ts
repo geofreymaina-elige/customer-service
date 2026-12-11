@@ -64,7 +64,10 @@ export class OnboardingStatusService {
       applicationStatus = 'requires_kyc_upload';
     }
     
-    if (application?.sasapay_account_status === 'REJECTED' && applicationStatus === 'approved') {
+    if (
+      applicationStatus === 'approved'
+      && ['REJECTED', 'AWAITING_APPROVAL'].includes(application?.sasapay_account_status)
+    ) {
       applicationStatus = 'pending';
     }
 

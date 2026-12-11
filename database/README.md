@@ -47,6 +47,7 @@ psql -U postgres -d ambia_pay -f database/migrations/002_customer_balance_audit.
 #### Document Policies & Audit
 - `document_policies` - KYC document requirements
 - `sasapay_kyc_submission_log` - **Audit log** of all SasaPay KYC events
+- `sasapay_kyc_callback_receipts` - **Receipt log** of verified SasaPay callbacks
 - `customer_balance_audit` - **Append-only audit log** of balance lookups and returned values
 
 #### Security & Authentication
@@ -182,11 +183,11 @@ psql -U postgres -d ambia_pay -c "\d+ customer_applicant_details"  # Describe ta
 
 ## Development Notes
 
-The migration directory is intentionally kept to the single initial schema. If the project
-later adopts incremental migrations, document that workflow separately and preserve this file
-as the fresh-database baseline.
+The migration directory contains the fresh-database schema and incremental migrations.
+The SasaPay callback receipt table is created by `migrations/005_sasapay_kyc_callback_receipts.sql`.
 
 ## Support
 
 For issues or questions, review `migrations/001_initial_schema.sql` for the fresh-database
-structure and `sasapay_kyc_submission_log` for the SasaPay KYC audit trail.
+structure, `sasapay_kyc_submission_log` for the KYC audit trail, and
+`sasapay_kyc_callback_receipts` for received callback payloads.

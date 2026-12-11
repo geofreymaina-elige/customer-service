@@ -958,8 +958,15 @@ export class WaasOnboardingJobService {
     }
 
     // Get customer phone number
-    const customer = await this.db.queryOne<{ phone_number: string; country_code: string | null }>(
-      `SELECT phone_number, country_code FROM customers WHERE id = $1`,
+    const customer = await this.db.queryOne<{
+      phone_number: string;
+      country_code: string | null;
+      sasapay_account_number: string | null;
+    }>(
+      `SELECT c.phone_number, c.country_code, ca.sasapay_account_number
+       FROM customers c
+       JOIN customer_applications ca ON ca.customer_id = c.id
+       WHERE c.id = $1`,
       [payload.customerId],
     );
     if (!customer) {
@@ -968,10 +975,17 @@ export class WaasOnboardingJobService {
     if (!customer.country_code) {
       throw new Error(`Customer ${payload.customerId} has no country code for phone number validation.`);
     }
-    const customerMobileNumber = normalizePhoneNumber(
+    const normalizedPhone = normalizePhoneNumber(
       customer.phone_number,
       customer.country_code,
-    ).internationalDigits;
+    );
+    const customerMobileNumber = normalizedPhone.internationalDigits;
+
+    if (!customer.sasapay_account_number) {
+      throw new Error(`Customer ${payload.customerId} has no SasaPay account number.`);
+    }
+
+    const countryCode = normalizedPhone.countryCallingCode;
 
     let uploadRequestId: string | null = null;
     try {
@@ -992,6 +1006,26 @@ export class WaasOnboardingJobService {
       }
       uploadRequestId = uploadResult.requestId || uploadResult.request_id || null;
 
+      const customerDetails = await this.sasapayWaas.getCustomerDetails(
+        customer.sasapay_account_number,
+        countryCode,
+      );
+      const accountStatus = customerDetails.data?.profile?.account_status;
+      if (!customerDetails.status || !accountStatus) {
+        throw new Error(
+          `SasaPay customer-details response did not include an account status for customer ${payload.customerId}.`,
+        );
+      }
+
+      await this.db.query(
+        `UPDATE customer_applications
+         SET sasapay_account_status = $1,
+             updated_at = NOW()
+         WHERE customer_id = $2
+           AND sasapay_account_number = $3`,
+        [accountStatus, payload.customerId, customer.sasapay_account_number],
+      );
+
       if (state.images.cleanupDirectory) {
         await fsPromises.rm(state.images.cleanupDirectory, { recursive: true, force: true });
       }
@@ -1002,7 +1036,7 @@ export class WaasOnboardingJobService {
       });
     } catch (error) {
       this.logger.warn(
-        '[STEP 3] SasaPay upload failed; staged files retained for retry.',
+        '[STEP 3] SasaPay KYC upload or status synchronization failed; staged files retained for retry.',
       );
 
       await this.writeAuditLog(payload.customerId, 'SASAPAY_KYC_UPLOAD_FAILED', {
@@ -1026,14 +1060,6 @@ export class WaasOnboardingJobService {
            AND sasapay_submission_status = 'processing_psp_upload'`,
         [state.images.submissionId, uploadRequestId],
       );
-      await this.db.query(
-        `UPDATE customer_applications
-         SET sasapay_account_status = 'AWAITING_APPROVAL',
-             updated_at = NOW()
-         WHERE customer_id = $1
-           AND sasapay_account_status = 'AWAITING_KYC_UPLOAD'`,
-        [payload.customerId],
-      );
       await this.writeAuditLog(payload.customerId, 'SASAPAY_KYC_RESUBMISSION_SENT', {
         submissionId: state.images.submissionId,
         documentTypes: requiredDocuments,
@@ -1054,10 +1080,6 @@ export class WaasOnboardingJobService {
        SET kyc_status = CASE
              WHEN sasapay_account_status = 'REJECTED' THEN kyc_status
              ELSE 'approved'
-           END,
-           sasapay_account_status = CASE
-             WHEN sasapay_account_status = 'AWAITING_KYC_UPLOAD' THEN 'AWAITING_APPROVAL'
-             ELSE sasapay_account_status
            END,
            updated_at = NOW()
        WHERE customer_id = $1`,
