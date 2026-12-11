@@ -11,10 +11,16 @@ import { DevicesModule } from '../devices/devices.module';
 import { AuthModule } from '../auth/auth.module';
 import { SecureJwtService } from '../../core/auth/jwt.service';
 import { SasaPayLogger } from '../../core/logging/sasapay-logger.service';
+import { PublicKycImageController } from './controllers/public-kyc-image.controller';
+import { PublicKycImageService } from './services/public-kyc-image.service';
 
 @Module({
   imports: [AstppModule, DevicesModule, AuthModule],
-  controllers: [OnboardingController, SasaPayKycController],
+  controllers: [
+    OnboardingController,
+    SasaPayKycController,
+    PublicKycImageController,
+  ],
   providers: [
     OnboardingService,
     OnboardingStatusService,
@@ -23,6 +29,7 @@ import { SasaPayLogger } from '../../core/logging/sasapay-logger.service';
     WaasOnboardingJobService,
     SecureJwtService,
     SasaPayLogger,
+    PublicKycImageService,
   ],
   exports: [
     OnboardingService,
