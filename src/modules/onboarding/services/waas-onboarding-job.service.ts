@@ -323,16 +323,10 @@ export class WaasOnboardingJobService {
     this.logger.log(`[STEP 1] Customer details: ${JSON.stringify({
       id: customer.id,
       astpp_id: customer.astpp_id,
-      phone_number: customer.phone_number,
-      country_code: customer.country_code,
-      first_name: customer.first_name,
-      last_name: customer.last_name,
-      email: customer.email,
     })}`);
     
     this.logger.log(`[STEP 1] KYC details: ${JSON.stringify({
       identity_document_type: kycDetails?.identity_document_type,
-      identity_document_number: kycDetails?.identity_document_number,
       application_type: kycDetails?.application_type,
     })}`);
 
@@ -350,7 +344,7 @@ export class WaasOnboardingJobService {
     }
     
     // Check if document type is supported by SasaPay automatic onboarding
-    if (kycDetails.identity_document_type === 'SERVICE_CARD') {
+    if (kycDetails.identity_document_type?.toUpperCase() === 'SERVICE_CARD') {
       this.logger.warn(`[STEP 1] Customer ${customer.id} has SERVICE_CARD which is not supported by SasaPay API. Manual KYC required.`);
       
       // Mark as requiring manual KYC
@@ -365,11 +359,10 @@ export class WaasOnboardingJobService {
       await this.writeAuditLog(customer.id, 'SASAPAY_MANUAL_KYC_REQUIRED', {
         reason: 'Service/Military Card not supported by SasaPay automatic onboarding',
         documentType: kycDetails.identity_document_type,
-        documentNumber: kycDetails.identity_document_number,
-        instruction: 'Customer must upload documents via GET /onboarding-status and POST /sessions/device',
+        instruction: 'Customer must use a document type supported by SasaPay before uploading.',
       });
       
-      throw new Error(`Customer ${customer.id} has SERVICE_CARD document type which requires secondary KYC upload. SasaPay API does not support Service/Military Cards.`);
+      return { step: 'completed' };
     }
     
     const customerPhone = normalizePhoneNumber(customer.phone_number, customer.country_code);

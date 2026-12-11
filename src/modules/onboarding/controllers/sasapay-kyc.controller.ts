@@ -1,4 +1,5 @@
 import {
+  Body,
   Controller,
   Get,
   Post,
@@ -42,10 +43,10 @@ Returns all available secondary KYC document types and requirements for customer
 - \`passport\` - International Passport
 - \`alien_id\` - Alien Registration Card
 
-**Each document type requires**
-- document_front (front of ID/passport)
-- document_back (back of ID/passport)
-- selfie (passport photo/selfie)
+**Required images**
+- National ID: document_front, document_back, selfie
+- Passport: document_front (photo/data page), selfie
+- Alien ID: document_front, selfie
 
 **Accepted Formats** JPEG, PNG, WebP  
 **Max File Size** 20MB per image
@@ -68,14 +69,14 @@ Returns all available secondary KYC document types and requirements for customer
           {
             documentType: 'passport',
             policyVersion: 1,
-            requiredDocuments: ['document_front', 'document_back', 'selfie'],
+            requiredDocuments: ['document_front', 'selfie'],
             acceptedMimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
             maxFileSizeBytes: 20971520
           },
           {
             documentType: 'alien_id',
             policyVersion: 1,
-            requiredDocuments: ['document_front', 'document_back', 'selfie'],
+            requiredDocuments: ['document_front', 'selfie'],
             acceptedMimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
             maxFileSizeBytes: 20971520
           }
@@ -93,11 +94,12 @@ Returns all available secondary KYC document types and requirements for customer
     };
   }
 
-  @Get('submissions/status')
+  @Get(['submissions/status', 'submissions/current'])
   @ApiOperation({
     summary: 'Get current KYC submission status',
     description: `
 Returns the customer's current KYC status with prioritized data.
+Available at both \`GET /api/v2/customers/kyc/submissions/current\` and the legacy \`GET /api/v2/customers/kyc/submissions/status\`.
 
 **KYC Source Priority** (highest to lowest)
 1. \`sasapay_kyc\` - SasaPay KYC submission (if exists)
@@ -177,10 +179,13 @@ Allows customers to upload required document images for re-verification and comp
 
 **Important**
 - Use \`multipart/form-data\` encoding
+- Include \`documentType\`: \`national_id\`, \`passport\`, or \`alien_id\`
 - Field names MUST match document types \`document_front\`, \`document_back\`, \`selfie\`
-- Upload all required documents for your document type
+- Required files: national ID = front, back, selfie; passport and alien ID = front and selfie
+- The customer's document number is not changed by this upload; an administrator updates it during review
 - If no SasaPay submission exists yet, this request creates one from the customer's applicant details and active document policy
 - An existing submission in another status is not reopened by this endpoint
+- Uploads are stored for review; this endpoint does not enqueue a SasaPay onboarding or image-upload job
 - Once all documents are uploaded, the submission is **automatically submitted for review**
 
 **Upload Flow**
@@ -198,8 +203,9 @@ Allows customers to upload required document images for re-verification and comp
 - **Content** Full document visible, no glare or blur
 
 **Field Names** (use these as form field names)
+- \`documentType\` - Identity document type: \`national_id\`, \`passport\`, or \`alien_id\`
 - \`document_front\` - Front of ID/passport
-- \`document_back\` - Back of ID/passport
+- \`document_back\` - Back of national ID only
 - \`selfie\` - Passport photo/selfie
     `,
   })
@@ -208,16 +214,22 @@ Allows customers to upload required document images for re-verification and comp
     description: 'KYC document images (document_front, document_back, selfie)',
     schema: {
       type: 'object',
+      required: ['documentType'],
       properties: {
+        documentType: {
+          type: 'string',
+          enum: ['national_id', 'passport', 'alien_id'],
+          description: 'Identity document type. Required image fields depend on this value.',
+        },
         document_front: {
           type: 'string',
           format: 'binary',
-          description: 'Front of ID/passport (JPEG, PNG, or WebP, max 20MB)'
+          description: 'Front/data page of national ID, passport, or alien ID (JPEG, PNG, or WebP, max 20MB)'
         },
         document_back: {
           type: 'string',
           format: 'binary',
-          description: 'Back of ID/passport (JPEG, PNG, or WebP, max 20MB)'
+          description: 'Back of national ID only (JPEG, PNG, or WebP, max 20MB)'
         },
         selfie: {
           type: 'string',
@@ -255,8 +267,9 @@ Allows customers to upload required document images for re-verification and comp
     schema: {
       example: {
         success: false,
-        message: 'Image size exceeds the allowed limit for document_front.',
-        code: 'BAD_REQUEST'
+        message: 'A valid SasaPay documentType is required.',
+        code: 'UNSUPPORTED_DOCUMENT_TYPE',
+        acceptedDocumentTypes: ['national_id', 'passport', 'alien_id']
       }
     }
   })
@@ -309,11 +322,12 @@ Allows customers to upload required document images for re-verification and comp
   }))
   async uploadImages(
     @CurrentUser() user: AuthenticatedUser,
+    @Body('documentType') documentType: string,
     @UploadedFiles() files: UploadedKycFile[],
   ) {
     return {
       success: true,
-      data: await this.sasaPayKyc.uploadImages(user.id, files || []),
+      data: await this.sasaPayKyc.uploadImages(user.id, documentType, files || []),
     };
   }
 }

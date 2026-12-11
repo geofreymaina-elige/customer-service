@@ -21,6 +21,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     let message = 'An unexpected server error occurred. Please try again later.';
     let code = 'INTERNAL_SERVER_ERROR';
     let errors: string[] = [];
+    let acceptedDocumentTypes: string[] | undefined;
 
     // Extract request details for logging
     const requestDetails = {
@@ -65,6 +66,9 @@ export class GlobalExceptionFilter implements ExceptionFilter {
           message = res.message || message;
           code = res.code || (status === 400 ? 'VALIDATION_ERROR' : 'HTTP_ERROR');
           errors = res.errors || [];
+          if (Array.isArray(res.acceptedDocumentTypes)) {
+            acceptedDocumentTypes = res.acceptedDocumentTypes;
+          }
         }
       }
     } else if (exception instanceof Error) {
@@ -103,6 +107,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       code,
       message,
       errors: errors.length > 0 ? errors : undefined,
+      ...(acceptedDocumentTypes ? { acceptedDocumentTypes } : {}),
       timestamp: new Date().toISOString(),
     });
   }

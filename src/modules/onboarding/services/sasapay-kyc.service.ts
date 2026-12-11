@@ -15,7 +15,21 @@ import { SasaPayLogger } from '../../../core/logging/sasapay-logger.service';
 import { EventType } from '../../../core/events/event-type.enum';
 
 const DOCUMENT_TYPES = ['document_front', 'document_back', 'selfie'] as const;
+const SASAPAY_ACCEPTED_DOCUMENT_TYPES = ['national_id', 'passport', 'alien_id'] as const;
 type KycDocumentType = typeof DOCUMENT_TYPES[number];
+type SasaPayDocumentType = typeof SASAPAY_ACCEPTED_DOCUMENT_TYPES[number];
+
+const REQUIRED_DOCUMENTS_BY_TYPE: Record<SasaPayDocumentType, KycDocumentType[]> = {
+  national_id: ['document_front', 'document_back', 'selfie'],
+  passport: ['document_front', 'selfie'],
+  alien_id: ['document_front', 'selfie'],
+};
+
+const IDENTITY_DOCUMENT_TYPE_BY_SASAPAY_TYPE: Record<SasaPayDocumentType, string> = {
+  national_id: 'NATIONAL_ID',
+  passport: 'PASSPORT',
+  alien_id: 'ALIEN_CARD',
+};
 export type UploadedKycFile = {
   fieldname: string;
   originalname: string;
@@ -52,7 +66,7 @@ export class SasaPayKycService {
     return policies.rows.map(policy => ({
       documentType: policy.document_type,
       policyVersion: policy.version,
-      requiredDocuments: this.withRequiredSelfie(policy.required_documents),
+      requiredDocuments: this.requiredDocumentsFor(policy.document_type, policy.required_documents),
       acceptedMimeTypes: policy.accepted_mime_types,
       maxFileSizeBytes: policy.max_file_size_bytes,
     }));
@@ -81,7 +95,7 @@ export class SasaPayKycService {
     return {
       documentType: policy.document_type,
       policyVersion: policy.version,
-      requiredDocuments: this.withRequiredSelfie(policy.required_documents),
+      requiredDocuments: this.requiredDocumentsFor(policy.document_type, policy.required_documents),
       acceptedMimeTypes: policy.accepted_mime_types,
       maxFileSizeBytes: policy.max_file_size_bytes,
     };
@@ -283,22 +297,39 @@ export class SasaPayKycService {
   }
 
   /**
-   * Create or update SasaPay applicant details; customer upload bootstrap is create-only.
+   * Create or configure a SasaPay applicant-details record for document review.
    */
   async ensureSystemCase(
     customerId: number,
     reason: string,
     requireAllPolicyDocuments = false,
-    createOnlyIfMissing = false,
+    customerUploadFlow = false,
+    documentType?: SasaPayDocumentType,
   ) {
     if (!this.config.get<boolean>('sasapay.kycEnabled')) return null;
 
     const application = await this.getCustomerApplicationAndDocument(customerId);
     if (!application) return null;
 
-    if (createOnlyIfMissing) {
+    const submissionIdentityDocumentType = documentType
+      ? IDENTITY_DOCUMENT_TYPE_BY_SASAPAY_TYPE[documentType]
+      : application.identity_document_type;
+    const policyDocumentType = documentType || application.identity_document_type;
+    const policy = await this.db.queryOne(
+      `SELECT id, version, required_documents
+       FROM document_policies
+       WHERE LOWER(document_type) = LOWER($1) AND is_active = TRUE`,
+      [policyDocumentType],
+    );
+    if (!policy) return null;
+
+    const policyDocuments = documentType
+      ? [...REQUIRED_DOCUMENTS_BY_TYPE[documentType]]
+      : this.requiredDocumentsFor(policyDocumentType, policy.required_documents);
+
+    if (customerUploadFlow) {
       const existingSubmission = await this.db.queryOne(
-        `SELECT id, sasapay_submission_status
+        `SELECT id, sasapay_submission_status, identity_document_type, images
          FROM customer_applicant_details
          WHERE customer_application_id = $1
            AND application_type = 'sasapay_kyc'
@@ -306,19 +337,43 @@ export class SasaPayKycService {
         [application.id],
       );
       if (existingSubmission) {
-        return existingSubmission.sasapay_submission_status === 'awaiting_documents'
-          ? existingSubmission.id
-          : null;
+        if (existingSubmission.sasapay_submission_status !== 'awaiting_documents') return null;
+        if (!documentType) return existingSubmission.id;
+
+        const existingImages = Array.isArray(existingSubmission.images)
+          ? existingSubmission.images
+          : [];
+        if (
+          existingImages.length > 0
+          && existingSubmission.identity_document_type?.toUpperCase() !== submissionIdentityDocumentType
+        ) {
+          throw new ConflictException(
+            'The document type cannot be changed after images have been uploaded. Contact support to restart the submission.',
+          );
+        }
+
+        const updatedSubmission = await this.db.queryOne(
+          `UPDATE customer_applicant_details
+           SET identity_document_type = $1,
+               policy_id = $2,
+               policy_version = $3,
+               required_documents = $4,
+               updated_at = NOW()
+           WHERE id = $5
+             AND application_type = 'sasapay_kyc'
+             AND sasapay_submission_status = 'awaiting_documents'
+           RETURNING id`,
+          [
+            submissionIdentityDocumentType,
+            policy.id,
+            policy.version,
+            policyDocuments,
+            existingSubmission.id,
+          ],
+        );
+        return updatedSubmission?.id || null;
       }
     }
-
-    const policy = await this.db.queryOne(
-      `SELECT id, version, required_documents
-       FROM document_policies
-       WHERE LOWER(document_type) = LOWER($1) AND is_active = TRUE`,
-      [application.identity_document_type],
-    );
-    if (!policy) return null;
 
     // Check if there's already a completed submission
     const completedSubmission = await this.db.queryOne(
@@ -333,7 +388,6 @@ export class SasaPayKycService {
     );
     if (completedSubmission && !requireAllPolicyDocuments) return null;
 
-    const policyDocuments = this.withRequiredSelfie(policy.required_documents);
     const existingDocuments = new Set<KycDocumentType>();
     const images = Array.isArray(application.images) ? application.images : [];
     if (application.doc_front_url || images.some((image) => ['identity_document', 'document_front'].includes(image.image_type))) {
@@ -362,7 +416,7 @@ export class SasaPayKycService {
       [application.id],
     );
     if (openSubmission) {
-      if (createOnlyIfMissing) {
+      if (customerUploadFlow) {
         return openSubmission.sasapay_submission_status === 'awaiting_documents'
           ? openSubmission.id
           : null;
@@ -381,7 +435,7 @@ export class SasaPayKycService {
       return openSubmission.id;
     }
 
-    const conflictAction = createOnlyIfMissing
+    const conflictAction = customerUploadFlow
       ? 'DO NOTHING'
       : `DO UPDATE SET
            identity_document_type = EXCLUDED.identity_document_type,
@@ -410,7 +464,7 @@ export class SasaPayKycService {
         application.customer_id,
         application.astpp_id,
         application.name,
-        application.identity_document_type,
+        submissionIdentityDocumentType,
         application.identity_document_number,
         application.issuing_country,
         application.date_of_birth,
@@ -422,7 +476,7 @@ export class SasaPayKycService {
         requiredDocuments,
       ],
     );
-    if (!detail && createOnlyIfMissing) {
+    if (!detail && customerUploadFlow) {
       const concurrentSubmission = await this.db.queryOne(
         `SELECT id, sasapay_submission_status
          FROM customer_applicant_details
@@ -444,7 +498,10 @@ export class SasaPayKycService {
       'system',
       {
         submissionStatus: 'awaiting_documents',
-        metadata: { reason, replacementDocumentsRequested: requireAllPolicyDocuments },
+        metadata: {
+          reason,
+          replacementDocumentsRequested: requireAllPolicyDocuments && !customerUploadFlow,
+        },
       },
     );
 
@@ -738,9 +795,66 @@ export class SasaPayKycService {
   /**
    * Upload KYC images and store in images JSONB field
    */
-  async uploadImages(customerId: number, files: UploadedKycFile[]) {
+  async uploadImages(customerId: number, documentType: string | undefined, files: UploadedKycFile[]) {
     this.ensureEnabled();
+    this.sasaPayLogger.logIncomingImageUpload(
+      customerId,
+      documentType,
+      (files || []).map(({ fieldname, mimetype, size }) => ({ fieldname, mimetype, size })),
+    );
+
+    const selectedDocumentType = this.normalizeSasaPayDocumentType(documentType);
     if (!files.length) throw new BadRequestException('At least one required image must be provided.');
+
+    const requiredDocumentTypes = REQUIRED_DOCUMENTS_BY_TYPE[selectedDocumentType];
+    const seenDocumentTypes = new Set<KycDocumentType>();
+    for (const file of files) {
+      if (!DOCUMENT_TYPES.includes(file.fieldname as KycDocumentType)) {
+        throw new BadRequestException(`Unsupported KYC image field: ${file.fieldname}`);
+      }
+      const fileDocumentType = file.fieldname as KycDocumentType;
+      if (!requiredDocumentTypes.includes(fileDocumentType)) {
+        throw new BadRequestException(`${fileDocumentType} is not required for ${selectedDocumentType}.`);
+      }
+      if (seenDocumentTypes.has(fileDocumentType)) {
+        throw new BadRequestException(`Only one ${fileDocumentType} image is allowed.`);
+      }
+      seenDocumentTypes.add(fileDocumentType);
+    }
+
+    const uploadPolicy = await this.db.queryOne(
+      `SELECT accepted_mime_types, max_file_size_bytes
+       FROM document_policies
+       WHERE LOWER(document_type) = LOWER($1) AND is_active = TRUE`,
+      [selectedDocumentType],
+    );
+    if (!uploadPolicy) {
+      throw new ConflictException(
+        `Document requirements are not configured for ${selectedDocumentType}.`,
+      );
+    }
+    const uploadMimeTypes = new Set<string>(uploadPolicy.accepted_mime_types);
+    for (const file of files) {
+      if (file.size <= 0 || file.size > Math.min(uploadPolicy.max_file_size_bytes, this.maxUploadBytes)) {
+        throw new BadRequestException(`Image size exceeds the allowed limit for ${file.fieldname}.`);
+      }
+      if (!uploadMimeTypes.has(file.mimetype) || this.detectMimeType(file.buffer) !== file.mimetype) {
+        throw new BadRequestException(`Unsupported or invalid image type for ${file.fieldname}.`);
+      }
+    }
+
+    const submissionId = await this.ensureSystemCase(
+      customerId,
+      'Customer initiated SasaPay KYC document upload.',
+      true,
+      true,
+      selectedDocumentType,
+    );
+    if (!submissionId) {
+      throw new ConflictException(
+        `A SasaPay KYC submission cannot be prepared for documentType ${selectedDocumentType}.`,
+      );
+    }
 
     const findSubmission = () => this.db.queryOne(
       `SELECT cad.id, cad.customer_application_id, cad.required_documents, cad.sasapay_submission_status,
@@ -755,38 +869,19 @@ export class SasaPayKycService {
        LIMIT 1`,
       [customerId],
     );
-    let submission = await findSubmission();
-    if (!submission) {
-      await this.ensureSystemCase(
-        customerId,
-        'Customer initiated SasaPay KYC document upload.',
-        true,
-        true,
-      );
-      submission = await findSubmission();
-    }
+    const submission = await findSubmission();
     if (!submission) throw new NotFoundException('No active KYC submission awaiting documents was found.');
     if (!submission.matched_policy_id) {
       throw new ConflictException('Document requirements are not configured for this KYC submission.');
     }
 
-    const requiredDocuments = this.withRequiredSelfie(submission.required_documents);
     const acceptedMimeTypes = new Set<string>(submission.accepted_mime_types);
     const existingImages = Array.isArray(submission.images) ? submission.images : [];
     const existingTypes = new Set(existingImages.map(img => img.type));
-    const seen = new Set<KycDocumentType>();
     
     for (const file of files) {
-      if (!DOCUMENT_TYPES.includes(file.fieldname as KycDocumentType)) {
-        throw new BadRequestException(`Unsupported KYC image field: ${file.fieldname}`);
-      }
       const documentType = file.fieldname as KycDocumentType;
-      if (!requiredDocuments.includes(documentType)) {
-        throw new BadRequestException(`${documentType} is not required for this submission.`);
-      }
-      if (seen.has(documentType)) throw new BadRequestException(`Only one ${documentType} image is allowed.`);
       if (existingTypes.has(documentType)) throw new ConflictException(`An image of type ${documentType} is already uploaded.`);
-      seen.add(documentType);
       if (file.size <= 0 || file.size > Math.min(submission.max_file_size_bytes, this.maxUploadBytes)) {
         throw new BadRequestException(`Image size exceeds the allowed limit for ${documentType}.`);
       }
@@ -1016,6 +1111,31 @@ export class SasaPayKycService {
     );
     if (documents.length && !documents.includes('selfie')) documents.push('selfie');
     return [...new Set(documents)];
+  }
+
+  private requiredDocumentsFor(
+    documentType: string,
+    fallback: string[] | null | undefined,
+  ): KycDocumentType[] {
+    const supportedType = SASAPAY_ACCEPTED_DOCUMENT_TYPES.find(
+      (type) => type === documentType.toLowerCase(),
+    );
+    return supportedType
+      ? [...REQUIRED_DOCUMENTS_BY_TYPE[supportedType]]
+      : this.withRequiredSelfie(fallback);
+  }
+
+  private normalizeSasaPayDocumentType(documentType?: string): SasaPayDocumentType {
+    const normalized = documentType?.trim().toLowerCase();
+    const supportedType = SASAPAY_ACCEPTED_DOCUMENT_TYPES.find((type) => type === normalized);
+    if (!supportedType) {
+      throw new BadRequestException({
+        code: 'UNSUPPORTED_DOCUMENT_TYPE',
+        message: 'A valid SasaPay documentType is required.',
+        acceptedDocumentTypes: [...SASAPAY_ACCEPTED_DOCUMENT_TYPES],
+      });
+    }
+    return supportedType;
   }
 
   private detectMimeType(buffer: Buffer): string | null {

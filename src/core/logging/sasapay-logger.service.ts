@@ -142,6 +142,26 @@ export class SasaPayLogger {
     }
   }
 
+  logIncomingImageUpload(
+    customerId: number,
+    documentType: string | undefined,
+    files: Array<{ fieldname: string; mimetype: string; size: number }>,
+  ): void {
+    const entry: SasaPayLogEntry = {
+      timestamp: new Date().toISOString(),
+      operation: 'KYC_IMAGE_UPLOAD_RECEIVED',
+      customerId,
+      requestPayload: {
+        documentType,
+        fileCount: files.length,
+        files: files.map(({ fieldname, mimetype, size }) => ({ fieldname, mimetype, size })),
+      },
+    };
+
+    this.writeLog(entry);
+    console.log(`[SASAPAY-KYC] Received image upload for customer ${customerId} (${files.length} files)`);
+  }
+
   /**
    * Log an error during SasaPay operations
    */

@@ -51,3 +51,35 @@ test('SasaPay error logs redact access tokens in provider response data', () => 
   assert.equal(JSON.stringify(consoleErrors).includes('sensitive-access-token'), false);
   assert.equal(JSON.stringify(entries).includes('[REDACTED]'), true);
 });
+
+test('incoming KYC upload logs document type and file metadata without filenames or image contents', () => {
+  const logger = new SasaPayLogger();
+  const entries = [];
+  const consoleLogs = [];
+  logger.writeLog = (entry) => entries.push(entry);
+  const originalConsoleLog = console.log;
+  console.log = (...args) => consoleLogs.push(args);
+
+  try {
+    logger.logIncomingImageUpload(8, 'passport', [{
+      fieldname: 'document_front',
+      originalname: 'customer-id-123.jpg',
+      mimetype: 'image/jpeg',
+      size: 3,
+      buffer: Buffer.from('private-image-content'),
+    }]);
+  } finally {
+    console.log = originalConsoleLog;
+  }
+
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].operation, 'KYC_IMAGE_UPLOAD_RECEIVED');
+  assert.deepEqual(entries[0].requestPayload, {
+    documentType: 'passport',
+    fileCount: 1,
+    files: [{ fieldname: 'document_front', mimetype: 'image/jpeg', size: 3 }],
+  });
+  assert.equal(JSON.stringify(entries).includes('customer-id-123.jpg'), false);
+  assert.equal(JSON.stringify(entries).includes('private-image-content'), false);
+  assert.equal(JSON.stringify(consoleLogs).includes('private-image-content'), false);
+});
