@@ -5,12 +5,13 @@ import {
   HttpStatus,
   Post,
   Req,
+  Res,
   UploadedFiles,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { AnyFilesInterceptor } from '@nestjs/platform-express';
-import { Request } from 'express';
+import { Request, Response } from 'express';
 import {
   ApiTags,
   ApiOperation,
@@ -348,10 +349,35 @@ Approved or active processing submissions do not accept new images.
   })
   @ApiResponse({
     status: 200,
-    description: 'Image already uploaded - idempotent success using the standard upload response',
+    description: 'Images uploaded successfully',
     schema: {
       example: {
         success: true,
+        data: {
+          uploadedDocuments: ['document_front'],
+          submission: {
+            submissionId: 12345,
+            status: 'awaiting_documents',
+            policyVersion: 1,
+            requiredDocuments: ['document_back', 'selfie'],
+            reason: null,
+            customerSubmittedAt: '2026-10-05T12:00:00Z',
+            createdAt: '2026-10-05T11:00:00Z',
+            updatedAt: '2026-10-05T12:00:00Z'
+          }
+        }
+      }
+    }
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'Document image was already uploaded - idempotent success',
+    schema: {
+      example: {
+        success: true,
+        code: 'KYC_IMAGE_ALREADY_UPLOADED',
+        message: 'This image has already been uploaded.',
+        errors: [],
         data: {
           uploadedDocuments: [],
           submission: {
@@ -395,6 +421,7 @@ Approved or active processing submissions do not accept new images.
     @CurrentUser() user: AuthenticatedUser,
     @Req() request: Request,
     @UploadedFiles() files: UploadedKycFile[],
+    @Res({ passthrough: true }) response: Response,
   ) {
     const payload = (request.body || {}) as Record<string, unknown>;
     const documentType =
@@ -407,6 +434,19 @@ Approved or active processing submissions do not accept new images.
       documentType,
       files || [],
     );
+    if (data.code === 'KYC_IMAGE_ALREADY_UPLOADED') {
+      response.status(HttpStatus.CREATED);
+      return {
+        success: true,
+        code: data.code,
+        message: data.message,
+        errors: data.errors,
+        data: {
+          uploadedDocuments: data.uploadedDocuments,
+          submission: data.submission,
+        },
+      };
+    }
     return { success: true, data };
   }
 }

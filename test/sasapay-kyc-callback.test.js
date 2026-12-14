@@ -88,7 +88,37 @@ test('duplicate KYC image upload returns the standard success data shape', async
   }]);
 
   assert.deepEqual(result.uploadedDocuments, []);
+  assert.equal(result.code, 'KYC_IMAGE_ALREADY_UPLOADED');
+  assert.equal(result.message, 'This image has already been uploaded.');
   assert.ok(result.submission);
+});
+
+test('KYC controller returns 201 for an already-uploaded image', async () => {
+  const controller = Object.create(SasaPayKycController.prototype);
+  controller.sasaPayKyc = {
+    uploadImages: async () => ({
+      code: 'KYC_IMAGE_ALREADY_UPLOADED',
+      message: 'This image has already been uploaded.',
+      errors: [],
+      uploadedDocuments: [],
+      submission: { submissionId: '26754', status: 'awaiting_documents' },
+    }),
+  };
+  let responseStatus;
+  const response = { status: (status) => { responseStatus = status; } };
+
+  const result = await controller.uploadImages(
+    { id: 8 },
+    { body: { document_type: 'national_id' } },
+    [{ fieldname: 'document_front' }],
+    response,
+  );
+
+  assert.equal(responseStatus, 201);
+  assert.equal(result.success, true);
+  assert.equal(result.code, 'KYC_IMAGE_ALREADY_UPLOADED');
+  assert.equal(result.message, 'This image has already been uploaded.');
+  assert.deepEqual(result.data.uploadedDocuments, []);
 });
 
 test('SasaPay rejection callback moves the customer application to pending admin review', async () => {
