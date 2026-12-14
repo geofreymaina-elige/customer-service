@@ -347,7 +347,7 @@ Approved or active processing submissions do not accept new images.
     }
   })
   @ApiResponse({
-    status: 201,
+    status: 200,
     description: 'Image already uploaded - idempotent success',
     schema: {
       example: {
@@ -384,7 +384,7 @@ Approved or active processing submissions do not accept new images.
       fileSize: 20 * 1024 * 1024,
     },
   }))
-  @HttpCode(HttpStatus.CREATED)
+  @HttpCode(HttpStatus.OK)
   async uploadImages(
     @CurrentUser() user: AuthenticatedUser,
     @Req() request: Request,
