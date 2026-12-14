@@ -6,7 +6,11 @@ import { AstppMysqlService } from '../../../core/astpp-mysql/astpp-mysql.service
 import { SasaPayWalletConfirmation, SasaPayWaasService } from './sasapay-waas.service';
 import { SasaPayKycService } from './sasapay-kyc.service';
 import { JobService } from '../../../core/jobs/job.service';
-import { mapAstppToPostgres, mapPostgresToSasaPay } from '../../../core/constants';
+import {
+  isSasaPayAutoOnboardingSupported,
+  mapAstppToPostgres,
+  mapPostgresToSasaPay,
+} from '../../../core/constants';
 import * as fsPromises from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
@@ -284,39 +288,24 @@ export class WaasOnboardingJobService {
       customer = await this.fetchFromMysqlAndUpsert(payload.astppId);
     }
 
-    // --- 1b. Fetch eligible SasaPay KYC, then wallet KYC, then primary KYC ---
+    // --- 1b. Prefer SasaPay KYC exclusively when a submission exists ---
     const kycDetails = await this.db.queryOne(
-      `SELECT cad.identity_document_type, cad.identity_document_number, cad.application_type
+      `SELECT cad.identity_document_type, cad.identity_document_number, cad.application_type,
+              cad.sasapay_submission_status, cad.required_documents, cad.images
        FROM customer_applications ca
        JOIN customer_applicant_details cad ON cad.customer_application_id = ca.id
        WHERE ca.customer_id = $1
-         AND (
-           cad.application_type IN ('wallet_kyc', 'primary_kyc')
-           OR (
-             $2::boolean
-             AND
-             cad.application_type = 'sasapay_kyc'
-             AND cad.sasapay_submission_status = 'approved_for_psp'
-             AND CARDINALITY(cad.required_documents) > 0
-             AND NOT EXISTS (
-               SELECT 1
-               FROM unnest(cad.required_documents) AS required(document_type)
-               WHERE NOT EXISTS (
-                 SELECT 1
-                 FROM jsonb_array_elements(COALESCE(cad.images, '[]'::jsonb)) AS image(value)
-                 WHERE image.value->>'type' = required.document_type
-               )
-             )
-           )
-         )
+         AND cad.application_type IN ('sasapay_kyc', 'wallet_kyc', 'primary_kyc')
        ORDER BY 
          CASE cad.application_type
            WHEN 'sasapay_kyc' THEN 1
            WHEN 'wallet_kyc' THEN 2
            ELSE 3
-         END ASC
+         END ASC,
+         ca.created_at DESC,
+         cad.updated_at DESC
        LIMIT 1`,
-      [payload.customerId, this.config.get<boolean>('sasapay.kycEnabled') === true],
+      [payload.customerId],
     );
 
     // --- Debug logging ---
@@ -342,10 +331,31 @@ export class WaasOnboardingJobService {
     if (!kycDetails?.identity_document_number) {
       throw new Error(`Customer ${customer.id} has no identity_document_number in KYC details.`);
     }
+
+    if (kycDetails.application_type === 'sasapay_kyc') {
+      const requiredDocuments = Array.isArray(kycDetails.required_documents)
+        ? kycDetails.required_documents
+        : [];
+      const uploadedDocumentTypes = new Set(
+        (Array.isArray(kycDetails.images) ? kycDetails.images : []).map((image) => image.type),
+      );
+      const allDocumentsUploaded = requiredDocuments.length > 0
+        && requiredDocuments.every((documentType) => uploadedDocumentTypes.has(documentType));
+
+      if (
+        this.config.get<boolean>('sasapay.kycEnabled') !== true
+        || kycDetails.sasapay_submission_status !== 'approved_for_psp'
+        || !allDocumentsUploaded
+      ) {
+        this.logger.log(
+          `[STEP 1] SasaPay KYC for customer ${customer.id} is not approved and complete; skipping primary/wallet KYC fallback.`,
+        );
+        return { step: 'completed' };
+      }
+    }
     
-    // Check if document type is supported by SasaPay automatic onboarding
-    if (kycDetails.identity_document_type?.toUpperCase() === 'SERVICE_CARD') {
-      this.logger.warn(`[STEP 1] Customer ${customer.id} has SERVICE_CARD which is not supported by SasaPay API. Manual KYC required.`);
+    if (!isSasaPayAutoOnboardingSupported(kycDetails.identity_document_type)) {
+      this.logger.warn(`[STEP 1] Customer ${customer.id} has an unsupported identity document type. Manual KYC required.`);
       
       // Mark as requiring manual KYC
       await this.db.query(
@@ -357,7 +367,7 @@ export class WaasOnboardingJobService {
       );
       
       await this.writeAuditLog(customer.id, 'SASAPAY_MANUAL_KYC_REQUIRED', {
-        reason: 'Service/Military Card not supported by SasaPay automatic onboarding',
+        reason: 'Identity document type is not supported by SasaPay automatic onboarding',
         documentType: kycDetails.identity_document_type,
         instruction: 'Customer must use a document type supported by SasaPay before uploading.',
       });

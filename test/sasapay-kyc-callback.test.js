@@ -893,6 +893,54 @@ test('SERVICE_CARD onboarding marks manual KYC and completes instead of retrying
   assert.equal(audit.params[2].instruction, 'Customer must use a document type supported by SasaPay before uploading.');
 });
 
+test('WaaS onboarding does not fall back to primary KYC while SasaPay KYC is under review', async () => {
+  let initiationCalls = 0;
+  const service = Object.create(WaasOnboardingJobService.prototype);
+  service.logger = { log: () => {}, warn: () => {} };
+  service.config = { get: () => true };
+  service.db = {
+    queryOne: async (sql) => {
+      if (sql.includes('FROM customers WHERE id = $1')) {
+        return {
+          id: 456194,
+          astpp_id: 103995,
+          phone_number: '254700000000',
+          first_name: 'Test',
+          last_name: 'Customer',
+          country_code: '254',
+        };
+      }
+      if (sql.includes('SELECT cad.identity_document_type')) {
+        return {
+          identity_document_type: 'PASSPORT',
+          identity_document_number: 'P123456',
+          application_type: 'sasapay_kyc',
+          sasapay_submission_status: 'submitted_for_review',
+          required_documents: ['document_front'],
+          images: [{ type: 'document_front' }],
+        };
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+    query: async () => ({ rows: [] }),
+  };
+  service.sasapayWaas = {
+    initiatePersonalOnboardingAuto: async () => {
+      initiationCalls += 1;
+      return { requestId: 'request-1' };
+    },
+  };
+
+  const result = await service.step1_InitiateSasaPayWaaS({
+    customerId: 456194,
+    astppId: 103995,
+    applicationId: null,
+  });
+
+  assert.deepEqual(result, { step: 'completed' });
+  assert.equal(initiationCalls, 0);
+});
+
 test('SasaPay rejection reopens a replacement request even after a prior approved submission', async () => {
   const queries = [];
   const service = Object.create(SasaPayKycService.prototype);

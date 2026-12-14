@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { DatabaseService } from '../../../core/database/database.service';
 import { MessageService } from '../../../core/messages/message.service';
 import { SasaPayKycService } from './sasapay-kyc.service';
+import { isSasaPayAutoOnboardingSupported } from '../../../core/constants';
 
 export type OnboardingNextAction =
   | { type: 'wait_for_update' }
@@ -38,7 +39,7 @@ export class OnboardingStatusService {
 
     // Check if customer has SERVICE_CARD which requires manual KYC
     const kycDetails = await this.db.queryOne<{
-      identity_document_type: string;
+      identity_document_type: string | null;
       identity_document_number: string;
       application_type: string;
     }>(
@@ -56,10 +57,19 @@ export class OnboardingStatusService {
        LIMIT 1`,
       [customerId]
     );
-    const serviceCardKycRequired =
-      kycDetails?.identity_document_type === 'SERVICE_CARD' && !wallet;
+    const unsupportedKycRequired =
+      !!kycDetails
+      && !isSasaPayAutoOnboardingSupported(kycDetails.identity_document_type)
+      && !wallet;
 
+    const kycSubmission = await this.sasaPayKyc.getCurrentStatus(customerId);
     let applicationStatus = application?.kyc_status || 'not_started';
+    const kycProcessingStatuses = [
+      'submitted_for_review',
+      'processing_psp_upload',
+      'awaiting_psp_result',
+    ];
+    const kycUnderReview = !!kycSubmission && kycProcessingStatuses.includes(kycSubmission.status);
 
     if (
       applicationStatus === 'approved'
@@ -67,15 +77,17 @@ export class OnboardingStatusService {
     ) {
       applicationStatus = 'pending';
     }
-    if (serviceCardKycRequired) {
+    if (unsupportedKycRequired) {
       applicationStatus = 'requires_kyc_upload';
     }
+    if (kycUnderReview) {
+      applicationStatus = 'processing';
+    }
 
-    const kycSubmission = await this.sasaPayKyc.getCurrentStatus(customerId);
     const shouldUseDefaultRequirements =
       applicationStatus === 'manual_kyc_required'
       || applicationStatus === 'requires_kyc_upload'
-      || serviceCardKycRequired
+      || unsupportedKycRequired
       || application?.sasapay_account_status === 'AWAITING_KYC_UPLOAD';
     const requiredDocuments: string[] = kycSubmission?.requiredDocuments?.length
       ? kycSubmission.requiredDocuments
@@ -88,7 +100,10 @@ export class OnboardingStatusService {
       && applicationStatus !== 'processing'
     ) {
       applicationStatus = 'requires_kyc_upload';
-    } else if (kycSubmission?.status === 'awaiting_documents' && requiredDocuments.length) {
+    } else if (
+      ['awaiting_documents', 'awaiting_requirements'].includes(kycSubmission?.status)
+      && requiredDocuments.length
+    ) {
       applicationStatus = 'requires_kyc_upload';
     }
 
@@ -104,10 +119,12 @@ export class OnboardingStatusService {
     let nextAction: OnboardingNextAction = { type: 'wait_for_update' };
     
     // If KYC upload required (SERVICE_CARD or other reasons), direct to document upload
-    if (
+    if (kycUnderReview) {
+      nextAction = { type: 'wait_for_update' };
+    } else if (
       applicationStatus === 'manual_kyc_required'
       || applicationStatus === 'requires_kyc_upload'
-      || serviceCardKycRequired
+      || unsupportedKycRequired
     ) {
       nextAction = {
         type: 'upload_kyc_documents',
@@ -116,7 +133,7 @@ export class OnboardingStatusService {
       };
     } else if (
       application?.sasapay_account_number
-      && kycSubmission?.status === 'awaiting_documents'
+      && ['awaiting_documents', 'awaiting_requirements'].includes(kycSubmission?.status)
       && requiredDocuments.length
     ) {
       nextAction = {
@@ -124,7 +141,11 @@ export class OnboardingStatusService {
         method: 'POST',
         endpoint: '/api/v2/customers/kyc/submissions/images',
       };
-    } else if (!wallet && applicationStatus !== 'rejected') {
+    } else if (
+      !wallet
+      && applicationStatus !== 'rejected'
+      && (!kycSubmission || kycSubmission.status === 'approved_for_psp')
+    ) {
       if (application?.sasapay_request_id && !application.sasapay_account_number) {
         const otpJob = await this.db.queryOne(
           `SELECT id
@@ -176,7 +197,7 @@ export class OnboardingStatusService {
       : this.getStatusMessage(
         applicationStatus,
         wallet?.status,
-        requiredDocuments.length > 0 || serviceCardKycRequired,
+        requiredDocuments.length > 0 || unsupportedKycRequired,
       );
 
     return {

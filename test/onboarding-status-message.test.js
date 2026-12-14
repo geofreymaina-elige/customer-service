@@ -22,6 +22,7 @@ function createWalletService({
       if (sql.includes('FROM customer_wallets')) {
         return walletStatus ? { uuid: 'wallet-id', status: walletStatus } : null;
       }
+      if (sql.includes('SELECT cad.identity_document_type')) return null;
       if (sql.includes('FROM customer_applications')) {
         return applicationStatus
           ? { kyc_status: applicationStatus, sasapay_account_status: sasapayAccountStatus }
@@ -32,7 +33,9 @@ function createWalletService({
   };
   const kycService = {
     ensureSystemCase: async () => {},
-    getCurrentStatus: async () => ({ requiredDocuments }),
+    getCurrentStatus: async () => requiredDocuments.length
+      ? { status: 'awaiting_documents', requiredDocuments }
+      : null,
   };
 
   const statusService = new OnboardingStatusService(database, new MessageService(), kycService);
@@ -387,6 +390,16 @@ test('onboarding next actions use the app workflow actions without returning nul
       },
       expected: 'wait_for_update',
     },
+    {
+      name: 'keeps an existing OTP request unavailable while KYC is under review',
+      input: {
+        application: { kyc_status: 'pending', sasapay_request_id: 'request-1' },
+        kycStatus: 'submitted_for_review',
+      },
+      expected: 'wait_for_update',
+      expectedApplicationStatus: 'processing',
+      expectedMessage: 'KYC submission processing',
+    },
   ];
 
   for (const scenario of scenarios) {
@@ -424,6 +437,11 @@ function createOnboardingService({
   astppError,
   hasWallet = true,
   pendingWaasJob = null,
+  onboardingKyc = {
+    application_type: 'primary_kyc',
+    identity_document_type: 'NATIONAL_ID',
+    identity_document_number: 'P1234',
+  },
   onboardingStatus = {
     applicationStatus: 'pending',
     application: null,
@@ -436,6 +454,7 @@ function createOnboardingService({
   const transactionQueries = [];
   const publishedStates = [];
   const notificationCalls = [];
+  const enqueuedJobs = [];
   const database = {
     transaction: async (callback) => callback({
       query: async (sql, params = []) => {
@@ -465,6 +484,9 @@ function createOnboardingService({
     }),
     queryOne: async (sql) => {
       if (sql.includes('FROM customer_wallets')) return hasWallet ? { id: 55 } : null;
+      if (sql.includes('FROM customer_applications ca') && sql.includes('customer_applicant_details cad')) {
+        return onboardingKyc;
+      }
       if (sql.includes('FROM jobs')) return pendingWaasJob;
       return null;
     },
@@ -481,7 +503,12 @@ function createOnboardingService({
     { registerOrVerifyDevice: async () => ({ deviceHash: 'device-hash' }) },
     { generateAppAccessToken: () => 'app-token' },
     new MessageService(),
-    { enqueue: async () => 'job-uuid' },
+    {
+      enqueue: async (...args) => {
+        enqueuedJobs.push(args);
+        return 'job-uuid';
+      },
+    },
     { sendNotification: async (...args) => notificationCalls.push(args) },
     {
       publishStateChange: async (...args) => {
@@ -494,7 +521,7 @@ function createOnboardingService({
     },
   );
 
-  return { service, transactionQueries, publishedStates, notificationCalls };
+  return { service, transactionQueries, publishedStates, notificationCalls, enqueuedJobs };
 }
 
 test('device onboarding rejects a missing ASTPP account without creating a placeholder', async () => {
@@ -639,6 +666,65 @@ test('device onboarding response message matches onboarding status when OTP veri
   );
   assert.equal(response.data.otpPending, true);
   assert.equal('statusMessage' in response.data, false);
+});
+
+test('device onboarding does not enqueue while a SasaPay KYC submission is under review', async () => {
+  const astppCustomer = {
+    accountId: 31553,
+    accountNumber: '254700000001',
+    firstName: 'Ada',
+    lastName: 'Customer',
+    applicationStatus: 1,
+  };
+  const { service, enqueuedJobs } = createOnboardingService({
+    astppCustomer,
+    hasWallet: false,
+    onboardingKyc: {
+      application_type: 'sasapay_kyc',
+      identity_document_type: 'PASSPORT',
+      identity_document_number: 'P1234',
+      sasapay_submission_status: 'submitted_for_review',
+      required_documents: ['document_front'],
+      images: [{ type: 'document_front' }],
+    },
+    onboardingStatus: {
+      applicationStatus: 'processing',
+      application: { sasapayRequestId: null },
+      wallet: null,
+      message: 'KYC submission processing',
+      requiredDocuments: [],
+      nextAction: { type: 'wait_for_update' },
+    },
+  });
+
+  const result = await service.onboardUserDevice({ astpp_id: '31553' });
+
+  assert.equal(result.otpPending, false);
+  assert.equal(enqueuedJobs.length, 0);
+});
+
+test('device onboarding does not enqueue for a document type unsupported by SasaPay', async () => {
+  const astppCustomer = {
+    accountId: 31553,
+    accountNumber: '254700000001',
+    firstName: 'Ada',
+    lastName: 'Customer',
+    applicationStatus: 1,
+  };
+  const { service, enqueuedJobs } = createOnboardingService({
+    astppCustomer,
+    hasWallet: false,
+    onboardingKyc: {
+      application_type: 'primary_kyc',
+      identity_document_type: 'SERVICE_CARD',
+      identity_document_number: 'SC1234',
+    },
+  });
+
+  const result = await service.onboardUserDevice({ astpp_id: '31553' });
+
+  assert.equal(result.otpPending, false);
+  assert.equal(enqueuedJobs.length, 0);
 });
 
 test('device onboarding reports pending SasaPay approval without changing its response shape', async () => {

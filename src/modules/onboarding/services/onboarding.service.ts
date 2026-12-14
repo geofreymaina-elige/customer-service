@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { DatabaseService } from '../../../core/database/database.service';
 import { normalizePhoneNumber } from '../../../core/utils/phone-number.util';
-import { mapAstppToPostgres } from '../../../core/constants';
+import { isSasaPayAutoOnboardingSupported, mapAstppToPostgres } from '../../../core/constants';
 import { AstppAdapterService, AstppCustomerRecord } from '../../astpp/astpp-adapter.service';
 import { DeviceGatekeeperService } from '../../devices/services/device-gatekeeper.service';
 import { SecureJwtService } from '../../../core/auth/jwt.service';
@@ -248,32 +248,77 @@ export class OnboardingService {
     if (existingWallet) {
       this.logger.log(`[ONBOARDING] Customer ${customer.id} already has a wallet — skipping WaaS job enqueue`);
     } else {
-      //    Guard B: skip if a pending/running onboarding job already exists
-      const existingJob = await this.db.queryOne(
-        `SELECT id FROM jobs
-         WHERE job_type = 'sasapay_waas_onboarding'
-           AND status IN ('PENDING', 'RUNNING')
-           AND payload->>'customerId' = $1::text
+      const kycDetails = await this.db.queryOne<{
+        application_type: string;
+        identity_document_type: string | null;
+        identity_document_number: string | null;
+        sasapay_submission_status: string | null;
+        required_documents: string[] | null;
+        images: Array<{ type?: string }> | null;
+      }>(
+        `SELECT cad.application_type, cad.identity_document_type, cad.identity_document_number,
+                cad.sasapay_submission_status, cad.required_documents, cad.images
+         FROM customer_applications ca
+         JOIN customer_applicant_details cad ON cad.customer_application_id = ca.id
+         WHERE ca.customer_id = $1
+           AND cad.application_type IN ('sasapay_kyc', 'wallet_kyc', 'primary_kyc')
+         ORDER BY
+           CASE cad.application_type
+             WHEN 'sasapay_kyc' THEN 1
+             WHEN 'wallet_kyc' THEN 2
+             ELSE 3
+           END,
+           ca.created_at DESC,
+           cad.updated_at DESC
          LIMIT 1`,
         [customer.id],
       );
-
-      if (existingJob) {
-        this.logger.log(`[ONBOARDING] Pending WaaS job already exists for customer ${customer.id} — skipping duplicate`);
-        otpPending = true;
-      } else {
-        const jobUuid = await this.jobService.enqueue('sasapay_waas_onboarding', {
-          customerId: customer.id,
-          astppId: customer.astpp_id,
-          applicationId: null,
-        });
-        await this.db.query(
-          `INSERT INTO customer_activity_logs (customer_id, event_type, actor_type, actor_id, details)
-           VALUES ($1, 'SASAPAY_ONBOARDING_JOB_QUEUED', 'SYSTEM', 'ONBOARDING_SERVICE', $2::jsonb)`,
-          [customer.id, { jobUuid, jobType: 'sasapay_waas_onboarding' }],
+      const hasSasaPayKyc = kycDetails?.application_type === 'sasapay_kyc';
+      const uploadedDocumentTypes = new Set((kycDetails?.images ?? []).map((image) => image.type));
+      const hasAllSasaPayDocuments = !!kycDetails?.required_documents?.length
+        && kycDetails.required_documents.every((documentType) => uploadedDocumentTypes.has(documentType));
+      const canStartSasaPayOnboarding = !!kycDetails?.identity_document_number
+        && isSasaPayAutoOnboardingSupported(kycDetails.identity_document_type)
+        && (
+          !hasSasaPayKyc
+          || (
+            kycDetails.sasapay_submission_status === 'approved_for_psp'
+            && hasAllSasaPayDocuments
+          )
         );
-        this.logger.log(`[ONBOARDING] Enqueued sasapay_waas_onboarding job for customer ${customer.id}`);
-        otpPending = true;
+
+      if (!canStartSasaPayOnboarding) {
+        this.logger.log(
+          `[ONBOARDING] Skipping WaaS job for customer ${customer.id}: KYC is unsupported, incomplete, or awaiting SasaPay approval`,
+        );
+      } else {
+        // Guard B: skip if a pending/running onboarding job already exists.
+        const existingJob = await this.db.queryOne(
+          `SELECT id FROM jobs
+           WHERE job_type = 'sasapay_waas_onboarding'
+             AND status IN ('PENDING', 'RUNNING')
+             AND payload->>'customerId' = $1::text
+           LIMIT 1`,
+          [customer.id],
+        );
+
+        if (existingJob) {
+          this.logger.log(`[ONBOARDING] Pending WaaS job already exists for customer ${customer.id} — skipping duplicate`);
+          otpPending = true;
+        } else {
+          const jobUuid = await this.jobService.enqueue('sasapay_waas_onboarding', {
+            customerId: customer.id,
+            astppId: customer.astpp_id,
+            applicationId: null,
+          });
+          await this.db.query(
+            `INSERT INTO customer_activity_logs (customer_id, event_type, actor_type, actor_id, details)
+             VALUES ($1, 'SASAPAY_ONBOARDING_JOB_QUEUED', 'SYSTEM', 'ONBOARDING_SERVICE', $2::jsonb)`,
+            [customer.id, { jobUuid, jobType: 'sasapay_waas_onboarding' }],
+          );
+          this.logger.log(`[ONBOARDING] Enqueued sasapay_waas_onboarding job for customer ${customer.id}`);
+          otpPending = true;
+        }
       }
     }
 

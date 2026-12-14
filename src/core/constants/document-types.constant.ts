@@ -118,8 +118,16 @@ export function mapAstppToSasaPay(astppType: number | null | undefined): SasaPay
  * Returns false for SERVICE_CARD, which requires manual KYC upload flow
  */
 export function isSasaPayAutoOnboardingSupported(documentType: string | null | undefined): boolean {
-  if (!documentType) return true; // NATIONAL_ID is default and supported
-  return documentType !== DocumentType.SERVICE_CARD;
+  if (!documentType) return false;
+
+  switch (documentType.toUpperCase()) {
+    case DocumentType.NATIONAL_ID:
+    case DocumentType.ALIEN_CARD:
+    case DocumentType.PASSPORT:
+      return true;
+    default:
+      return false;
+  }
 }
 
 /**
