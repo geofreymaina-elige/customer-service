@@ -224,6 +224,8 @@ test('onboarding next actions use the app workflow actions without returning nul
       },
       expected: 'upload_kyc_documents',
       expectedMessage: 'KYC details required',
+      expectedApplicationStatus: 'requires_kyc_upload',
+      expectedRequiredDocuments: ['document_front', 'document_back', 'selfie'],
     },
     {
       name: 'does not request OTP again while accepted OTP processing is queued',
@@ -389,6 +391,9 @@ test('onboarding next actions use the app workflow actions without returning nul
       }
       if (scenario.expectedApplicationStatus) {
         assert.equal(result.applicationStatus, scenario.expectedApplicationStatus);
+      }
+      if (scenario.expectedRequiredDocuments) {
+        assert.deepEqual(result.requiredDocuments, scenario.expectedRequiredDocuments);
       }
       if (scenario.expectedMessage) {
         assert.equal(result.message, scenario.expectedMessage);

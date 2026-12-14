@@ -60,22 +60,21 @@ export class OnboardingStatusService {
       kycDetails?.identity_document_type === 'SERVICE_CARD' && !wallet;
 
     let applicationStatus = application?.kyc_status || 'not_started';
-    
-    // If SERVICE_CARD detected and no wallet yet, requires KYC upload
-    if (serviceCardKycRequired && applicationStatus === 'not_started') {
-      applicationStatus = 'requires_kyc_upload';
-    }
-    
+
     if (
       applicationStatus === 'approved'
       && ['REJECTED', 'AWAITING_APPROVAL'].includes(application?.sasapay_account_status)
     ) {
       applicationStatus = 'pending';
     }
+    if (serviceCardKycRequired) {
+      applicationStatus = 'requires_kyc_upload';
+    }
 
     const kycSubmission = await this.sasaPayKyc.getCurrentStatus(customerId);
     const shouldUseDefaultRequirements =
       applicationStatus === 'manual_kyc_required'
+      || serviceCardKycRequired
       || application?.sasapay_account_status === 'AWAITING_KYC_UPLOAD';
     const requiredDocuments: string[] = kycSubmission?.requiredDocuments?.length
       ? kycSubmission.requiredDocuments
