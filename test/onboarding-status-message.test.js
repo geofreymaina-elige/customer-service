@@ -91,6 +91,13 @@ for (const scenario of [
     expectedRequiredDocuments: ['document_front', 'document_back', 'selfie'],
   },
   {
+    name: 'KYC upload required without submission document details',
+    applicationStatus: 'requires_kyc_upload',
+    expectedMessage: 'KYC details required',
+    expectedApplicationStatus: 'requires_kyc_upload',
+    expectedRequiredDocuments: ['document_front', 'document_back', 'selfie'],
+  },
+  {
     name: 'approved application with active wallet',
     applicationStatus: 'approved',
     walletStatus: 'active',
