@@ -149,6 +149,24 @@ Authorization: Bearer app_access_token
 Authorization: Bearer transaction_token
 \`\`\`
 
+### Expired or revoked device session
+
+All endpoints requiring an App Access Token can return HTTP 401 with
+\`code: "HTTP_ERROR"\` and \`message: "Device session has expired or was revoked."\`
+when the JWT is valid but its device is no longer active. Handle this centrally:
+clear the stored App Access Token and restart authentication via
+\`POST /api/v2/auth/sessions/device\` using the API key and ASTPP token. Do not
+show the raw error as an unhandled app failure.
+
+\`\`\`json
+{
+  "success": false,
+  "code": "HTTP_ERROR",
+  "message": "Device session has expired or was revoked.",
+  "timestamp": "2026-12-14T11:17:12.415Z"
+}
+\`\`\`
+
 ---
 
 ## Mobile App Integration Workflow
@@ -229,9 +247,6 @@ Authorization: Bearer transaction_token
 **Get Balance** \`GET /api/v2/customers/me/balance\`
 - Requires transaction token (get via PIN verification)
 
-**Get Wallet Info** \`GET /api/v2/customers/me\`
-- Uses app access token
-
 ---
 
 ## Common Status Codes
@@ -265,8 +280,9 @@ Authorization: Bearer transaction_token
 ## Device and Logout Management
 
 A customer can have only one active device session at a time. Use
-\`GET /api/v2/customers/me/sessions\` with the current device's App Access Token
-to view the customer's device sessions.
+\`GET /api/v2/customers/me/sessions?astppId={astppId}\` with the API key and
+matching X-Astpp-Token to view active device sessions. This GET endpoint does
+not require an App Access Token. The DELETE revoke endpoint still requires one.
 
 To move to a new device, the recommended flow is:
 

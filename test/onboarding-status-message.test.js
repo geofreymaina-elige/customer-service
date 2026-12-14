@@ -42,6 +42,7 @@ function createWalletService({
 function createNextActionWalletService({
   application = null,
   wallet = null,
+  kycDetails = null,
   kycStatus = null,
   requiredDocuments = [],
   pinSet = false,
@@ -52,6 +53,7 @@ function createNextActionWalletService({
   const database = {
     queryOne: async (sql) => {
       if (sql.includes('FROM customer_wallets')) return wallet;
+      if (sql.includes('SELECT cad.identity_document_type')) return kycDetails;
       if (sql.includes('FROM customer_applications')) return application;
       if (sql.includes('FROM customer_pins')) return pinSet ? { id: 1 } : null;
       if (sql.includes('FROM customer_devices')) return activeDevice ? { id: 1 } : null;
@@ -209,6 +211,18 @@ test('onboarding next actions use the app workflow actions without returning nul
       },
       expected: 'upload_kyc_documents',
       expectedApplicationStatus: 'manual_kyc_required',
+      expectedMessage: 'KYC details required',
+    },
+    {
+      name: 'reports KYC required for a SERVICE_CARD customer without a wallet',
+      input: {
+        application: { kyc_status: 'pending' },
+        kycDetails: {
+          identity_document_type: 'SERVICE_CARD',
+          application_type: 'primary_kyc',
+        },
+      },
+      expected: 'upload_kyc_documents',
       expectedMessage: 'KYC details required',
     },
     {

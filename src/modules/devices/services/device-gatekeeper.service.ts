@@ -189,14 +189,18 @@ export class DeviceGatekeeperService {
     };
   }
 
-  async getCustomerDevices(customerId: number) {
+  async getActiveCustomerDevicesByAstppId(astppId: string) {
     const devices = await this.db.query(
-      `SELECT uuid, device_identifier, device_model, device_os, mobile_type, app_version, status, last_active_at, created_at, revoked_at
-       FROM customer_devices
-       WHERE customer_id = $1
-       ORDER BY created_at DESC
+      `SELECT cd.uuid, cd.device_identifier, cd.device_model, cd.device_os, cd.mobile_type, cd.app_version,
+              cd.status, cd.last_active_at, cd.created_at, cd.revoked_at
+       FROM customer_devices cd
+       JOIN customers c ON c.id = cd.customer_id
+       WHERE c.astpp_id = $1
+         AND c.deleted_at IS NULL
+         AND cd.status = 'active'
+       ORDER BY cd.created_at DESC
        LIMIT 5`,
-      [customerId]
+      [astppId]
     );
     return devices.rows;
   }

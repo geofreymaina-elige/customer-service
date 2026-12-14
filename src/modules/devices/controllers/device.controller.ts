@@ -1,7 +1,8 @@
-import { Controller, Get, Delete, Body, UseGuards, HttpCode, HttpStatus } from '@nestjs/common';
+import { Controller, Get, Delete, Body, Query, UseGuards, HttpCode, HttpStatus } from '@nestjs/common';
 import {
   ApiExcludeEndpoint,
   ApiOperation,
+  ApiQuery,
   ApiResponse,
   ApiSecurity,
   ApiTags,
@@ -11,6 +12,7 @@ import { RevokeDeviceDto } from '../dto/device.dto';
 import { MessageService } from '../../../core/messages/message.service';
 import { AuthGuard } from '../../../core/auth/auth.guard';
 import { CurrentUser, AuthenticatedUser } from '../../../core/auth/current-user.decorator';
+import { AstppTokenGuard } from '../../../core/auth/astpp-token.guard';
 
 @ApiTags('Device and Logout Management')
 @Controller('')
@@ -21,12 +23,19 @@ export class DeviceController {
   ) {}
 
   @Get('api/v2/customers/me/sessions')
-  @UseGuards(AuthGuard)
+  @UseGuards(AstppTokenGuard)
   @ApiSecurity('API-Key')
-  @ApiSecurity('AppAccessToken')
+  @ApiSecurity('ASTPP-Token')
+  @ApiQuery({
+    name: 'astppId',
+    required: true,
+    type: 'string',
+    description: 'ASTPP account ID belonging to the customer whose active device session is requested.',
+    example: '104693',
+  })
   @ApiOperation({
     summary: 'List the customer’s device sessions',
-    description: 'Returns up to the 5 most recently created registered device sessions, including active and revoked devices. A customer can have only one active device at a time. To use a new device, sign out from the current device first, or complete the device recovery flow.',
+    description: 'Requires the API key and a valid X-Astpp-Token bound to astppId, matching the onboarding-status authentication. Returns only active device sessions.',
   })
   @ApiResponse({
     status: 200,
@@ -54,9 +63,10 @@ export class DeviceController {
       },
     },
   })
-  @ApiResponse({ status: 401, description: 'Missing or invalid App Access Token, or the device session has been revoked.' })
-  async getSessions(@CurrentUser() user: AuthenticatedUser) {
-    const devices = await this.deviceGatekeeper.getCustomerDevices(user.id);
+  @ApiResponse({ status: 400, description: 'Missing or invalid ASTPP token.' })
+  @ApiResponse({ status: 401, description: 'Missing or invalid API key.' })
+  async getSessions(@Query('astppId') astppId: string) {
+    const devices = await this.deviceGatekeeper.getActiveCustomerDevicesByAstppId(astppId);
     return {
       success: true,
       data: {

@@ -56,11 +56,13 @@ export class OnboardingStatusService {
        LIMIT 1`,
       [customerId]
     );
+    const serviceCardKycRequired =
+      kycDetails?.identity_document_type === 'SERVICE_CARD' && !wallet;
 
     let applicationStatus = application?.kyc_status || 'not_started';
     
     // If SERVICE_CARD detected and no wallet yet, requires KYC upload
-    if (kycDetails?.identity_document_type === 'SERVICE_CARD' && !wallet && applicationStatus === 'not_started') {
+    if (serviceCardKycRequired && applicationStatus === 'not_started') {
       applicationStatus = 'requires_kyc_upload';
     }
     
@@ -105,7 +107,7 @@ export class OnboardingStatusService {
     if (
       applicationStatus === 'manual_kyc_required'
       || applicationStatus === 'requires_kyc_upload'
-      || (kycDetails?.identity_document_type === 'SERVICE_CARD' && !wallet)
+      || serviceCardKycRequired
     ) {
       nextAction = {
         type: 'upload_kyc_documents',
@@ -174,7 +176,7 @@ export class OnboardingStatusService {
       : this.getStatusMessage(
         applicationStatus,
         wallet?.status,
-        requiredDocuments.length > 0,
+        requiredDocuments.length > 0 || serviceCardKycRequired,
       );
 
     return {
