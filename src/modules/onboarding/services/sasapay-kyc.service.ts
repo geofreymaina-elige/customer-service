@@ -1031,8 +1031,6 @@ export class SasaPayKycService {
           code: 'KYC_IMAGE_ALREADY_UPLOADED',
           message: 'This image has already been uploaded.',
           errors: [],
-          uploadedDocuments: [],
-          submission: await this.getCurrentStatus(customerId),
         };
       }
       if (file.size <= 0 || file.size > Math.min(submission.max_file_size_bytes, this.maxUploadBytes)) {
@@ -1146,8 +1144,6 @@ export class SasaPayKycService {
           code: 'KYC_IMAGE_ALREADY_UPLOADED',
           message: 'This image has already been uploaded.',
           errors: [],
-          uploadedDocuments: [],
-          submission: await this.getCurrentStatus(customerId),
         };
       }
 

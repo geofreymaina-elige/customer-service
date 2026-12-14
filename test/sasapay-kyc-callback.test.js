@@ -59,7 +59,6 @@ test('duplicate KYC image upload returns the standard success data shape', async
   service.maxUploadBytes = 20 * 1024 * 1024;
   service.detectMimeType = () => 'image/jpeg';
   service.ensureSystemCase = async () => 'submission-1';
-  service.getCurrentStatus = async () => ({ submissionId: 'submission-1', status: 'awaiting_documents' });
   service.sasaPayLogger = { logIncomingImageUpload: () => {} };
   service.db = {
     queryOne: async (sql) => {
@@ -87,10 +86,11 @@ test('duplicate KYC image upload returns the standard success data shape', async
     buffer: Buffer.from([0xff, 0xd8, 0xff]),
   }]);
 
-  assert.deepEqual(result.uploadedDocuments, []);
   assert.equal(result.code, 'KYC_IMAGE_ALREADY_UPLOADED');
   assert.equal(result.message, 'This image has already been uploaded.');
-  assert.ok(result.submission);
+  assert.deepEqual(result.errors, []);
+  assert.equal('uploadedDocuments' in result, false);
+  assert.equal('submission' in result, false);
 });
 
 test('KYC controller returns 201 for an already-uploaded image', async () => {
@@ -100,8 +100,6 @@ test('KYC controller returns 201 for an already-uploaded image', async () => {
       code: 'KYC_IMAGE_ALREADY_UPLOADED',
       message: 'This image has already been uploaded.',
       errors: [],
-      uploadedDocuments: [],
-      submission: { submissionId: '26754', status: 'awaiting_documents' },
     }),
   };
   let responseStatus;
@@ -118,7 +116,7 @@ test('KYC controller returns 201 for an already-uploaded image', async () => {
   assert.equal(result.success, true);
   assert.equal(result.code, 'KYC_IMAGE_ALREADY_UPLOADED');
   assert.equal(result.message, 'This image has already been uploaded.');
-  assert.deepEqual(result.data.uploadedDocuments, []);
+  assert.equal(result.data, null);
 });
 
 test('SasaPay rejection callback moves the customer application to pending admin review', async () => {

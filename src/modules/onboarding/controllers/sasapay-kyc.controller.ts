@@ -378,19 +378,7 @@ Approved or active processing submissions do not accept new images.
         code: 'KYC_IMAGE_ALREADY_UPLOADED',
         message: 'This image has already been uploaded.',
         errors: [],
-        data: {
-          uploadedDocuments: [],
-          submission: {
-            submissionId: 12345,
-            status: 'awaiting_documents',
-            policyVersion: 1,
-            requiredDocuments: [],
-            reason: null,
-            customerSubmittedAt: '2026-10-05T12:00:00Z',
-            createdAt: '2026-10-05T11:00:00Z',
-            updatedAt: '2026-10-05T12:00:00Z'
-          }
-        }
+        data: null
       }
     }
   })
@@ -441,10 +429,7 @@ Approved or active processing submissions do not accept new images.
         code: data.code,
         message: data.message,
         errors: data.errors,
-        data: {
-          uploadedDocuments: data.uploadedDocuments,
-          submission: data.submission,
-        },
+        data: null,
       };
     }
     return { success: true, data };
