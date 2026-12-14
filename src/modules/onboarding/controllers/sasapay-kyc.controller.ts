@@ -348,16 +348,22 @@ Approved or active processing submissions do not accept new images.
   })
   @ApiResponse({
     status: 200,
-    description: 'Image already uploaded - idempotent success',
+    description: 'Image already uploaded - idempotent success using the standard upload response',
     schema: {
       example: {
         success: true,
-        message: 'This image has already been uploaded.',
-        code: 'KYC_IMAGE_ALREADY_UPLOADED',
-        errors: [],
         data: {
           uploadedDocuments: [],
-          submission: {}
+          submission: {
+            submissionId: 12345,
+            status: 'awaiting_documents',
+            policyVersion: 1,
+            requiredDocuments: [],
+            reason: null,
+            customerSubmittedAt: '2026-10-05T12:00:00Z',
+            createdAt: '2026-10-05T11:00:00Z',
+            updatedAt: '2026-10-05T12:00:00Z'
+          }
         }
       }
     }
@@ -401,18 +407,6 @@ Approved or active processing submissions do not accept new images.
       documentType,
       files || [],
     );
-    if (data.code === 'KYC_IMAGE_ALREADY_UPLOADED') {
-      return {
-        success: true,
-        code: data.code,
-        message: data.message,
-        errors: data.errors,
-        data: {
-          uploadedDocuments: data.uploadedDocuments,
-          submission: data.submission,
-        },
-      };
-    }
     return { success: true, data };
   }
 }

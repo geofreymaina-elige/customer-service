@@ -1028,10 +1028,6 @@ export class SasaPayKycService {
       const documentType = file.fieldname as KycDocumentType;
       if (existingTypes.has(documentType)) {
         return {
-          success: true,
-          code: 'KYC_IMAGE_ALREADY_UPLOADED',
-          message: 'This image has already been uploaded.',
-          errors: [],
           uploadedDocuments: [],
           submission: await this.getCurrentStatus(customerId),
         };
@@ -1144,10 +1140,6 @@ export class SasaPayKycService {
       if (duplicateImage) {
         await Promise.all(savedFiles.map(({ filePath }) => fs.rm(filePath, { force: true })));
         return {
-          success: true,
-          code: 'KYC_IMAGE_ALREADY_UPLOADED',
-          message: 'This image has already been uploaded.',
-          errors: [],
           uploadedDocuments: [],
           submission: await this.getCurrentStatus(customerId),
         };

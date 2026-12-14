@@ -53,7 +53,7 @@ test('KYC upload accepts document_type and both compatibility aliases', async ()
   ]);
 });
 
-test('duplicate KYC image upload returns success with the existing code and message', async () => {
+test('duplicate KYC image upload returns the standard success data shape', async () => {
   const service = Object.create(SasaPayKycService.prototype);
   service.ensureEnabled = () => {};
   service.maxUploadBytes = 20 * 1024 * 1024;
@@ -87,10 +87,8 @@ test('duplicate KYC image upload returns success with the existing code and mess
     buffer: Buffer.from([0xff, 0xd8, 0xff]),
   }]);
 
-  assert.equal(result.success, true);
-  assert.equal(result.code, 'KYC_IMAGE_ALREADY_UPLOADED');
-  assert.equal(result.message, 'This image has already been uploaded.');
   assert.deepEqual(result.uploadedDocuments, []);
+  assert.ok(result.submission);
 });
 
 test('SasaPay rejection callback moves the customer application to pending admin review', async () => {
