@@ -496,7 +496,7 @@ test('selected passport type updates an awaiting submission without overwriting 
   assert.equal(updates[0].params[4], 34);
   assert.equal(/identity_document_number/.test(updates[0].sql), false);
   assert.equal(loggedEvents.length, 1);
-  assert.equal(loggedEvents[0].eventName, 'submission_reopened');
+  assert.equal(loggedEvents[0].eventName, 'documents_updated');
 });
 
 test('approved KYC application returns an informative early conflict', async () => {
@@ -684,7 +684,7 @@ test('rejected KYC submission is reopened for a newly selected supported documen
   assert.match(updates[0].sql, /images = CASE/);
   assert.equal(/identity_document_number/.test(updates[0].sql), false);
   assert.equal(loggedEvents.length, 1);
-  assert.equal(loggedEvents[0].eventName, 'submission_reopened');
+  assert.equal(loggedEvents[0].eventName, 'documents_updated');
   assert.equal(loggedEvents[0].submissionId, 34);
   assert.equal(loggedEvents[0].data.metadata.reusedExistingSubmission, true);
   assert.equal(loggedEvents[0].data.metadata.documentNumberPreserved, true);

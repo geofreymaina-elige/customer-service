@@ -451,7 +451,7 @@ export class SasaPayKycService {
           if (!updatedSubmission.rows[0]) return null;
 
           await this.logSubmissionEvent(
-            resetForReplacement ? 'submission_reopened' : 'submission_updated',
+            'documents_updated',
             application.id,
             updatedSubmission.rows[0].id,
             `customer_${customerId}`,
