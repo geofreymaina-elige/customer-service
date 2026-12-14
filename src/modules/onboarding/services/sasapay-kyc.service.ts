@@ -450,7 +450,7 @@ export class SasaPayKycService {
           );
           if (!updatedSubmission.rows[0]) return null;
 
-          await this.logSubmissionEvent(
+          void this.logSubmissionEvent(
             'documents_updated',
             application.id,
             updatedSubmission.rows[0].id,
@@ -500,7 +500,7 @@ export class SasaPayKycService {
         );
         const createdId = createdSubmission.rows[0]?.id;
         if (createdId) {
-          await this.logSubmissionEvent(
+          void this.logSubmissionEvent(
             'submission_created',
             application.id,
             createdId,
@@ -1164,7 +1164,7 @@ export class SasaPayKycService {
       );
 
       // Log to submission log table
-      await this.logSubmissionEvent(
+      void this.logSubmissionEvent(
         'documents_uploaded',
         submission.customer_application_id,
         submission.id,
@@ -1303,7 +1303,7 @@ export class SasaPayKycService {
     });
 
     // Log submission for review
-    await this.logSubmissionEvent(
+    void this.logSubmissionEvent(
       'submitted_for_review',
       await this.getApplicationId(customerId),
       parseInt(submissionId, 10),
@@ -1452,8 +1452,11 @@ export class SasaPayKycService {
     required = false,
   ) {
     try {
-      await this.db.query(
-        `INSERT INTO sasapay_kyc_submission_log (
+      let timeout: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          this.db.query(
+            `INSERT INTO sasapay_kyc_submission_log (
           customer_application_id,
           customer_applicant_detail_id,
           event_type,
@@ -1471,23 +1474,33 @@ export class SasaPayKycService {
           event_timestamp,
           created_at
         ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb, NOW(), NOW())`,
-        [
-          applicationId,
-          applicantDetailId,
-          eventType,
-          triggeredBy,
-          data.submissionStatus || null,
-          data.sasapayRequestId || null,
-          data.sasapayCallbackPayload ? JSON.stringify(data.sasapayCallbackPayload) : null,
-          data.sasapayPspStatus || null,
-          data.sasapayPspReason || null,
-          data.reviewDecision || null,
-          data.reviewedBy || null,
-          data.reviewReason || null,
-          data.uploadedDocuments ? JSON.stringify(data.uploadedDocuments) : null,
-          data.metadata ? JSON.stringify(data.metadata) : '{}',
-        ],
-      );
+            [
+              applicationId,
+              applicantDetailId,
+              eventType,
+              triggeredBy,
+              data.submissionStatus || null,
+              data.sasapayRequestId || null,
+              data.sasapayCallbackPayload ? JSON.stringify(data.sasapayCallbackPayload) : null,
+              data.sasapayPspStatus || null,
+              data.sasapayPspReason || null,
+              data.reviewDecision || null,
+              data.reviewedBy || null,
+              data.reviewReason || null,
+              data.uploadedDocuments ? JSON.stringify(data.uploadedDocuments) : null,
+              data.metadata ? JSON.stringify(data.metadata) : '{}',
+            ],
+          ),
+          new Promise<never>((_, reject) => {
+            timeout = setTimeout(
+              () => reject(new Error('SasaPay KYC submission audit log timed out.')),
+              3000,
+            );
+          }),
+        ]);
+      } finally {
+        if (timeout) clearTimeout(timeout);
+      }
     } catch (error) {
       if (required) throw error;
       // Don't fail the operation if logging fails, but log the error
