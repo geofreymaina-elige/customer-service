@@ -1027,11 +1027,14 @@ export class SasaPayKycService {
     for (const file of files) {
       const documentType = file.fieldname as KycDocumentType;
       if (existingTypes.has(documentType)) {
-        throw new ConflictException({
+        return {
+          success: true,
           code: 'KYC_IMAGE_ALREADY_UPLOADED',
           message: 'This image has already been uploaded.',
           errors: [],
-        });
+          uploadedDocuments: [],
+          submission: await this.getCurrentStatus(customerId),
+        };
       }
       if (file.size <= 0 || file.size > Math.min(submission.max_file_size_bytes, this.maxUploadBytes)) {
         throw new BadRequestException(`Image size exceeds the allowed limit for ${documentType}.`);
@@ -1048,6 +1051,7 @@ export class SasaPayKycService {
     }
     await fs.mkdir(applicationDirectory, { recursive: true, mode: 0o700 });
 
+    let duplicateImage = false;
     const savedFiles: Array<{ file: UploadedKycFile; filePath: string; filename: string }> = [];
     try {
       for (const file of files) {
@@ -1115,11 +1119,8 @@ export class SasaPayKycService {
           .map((image) => image.type)
           .find((type) => lockedExistingImages.some((image) => image.type === type));
         if (duplicateType) {
-          throw new ConflictException({
-            code: 'KYC_IMAGE_ALREADY_UPLOADED',
-            message: 'This image has already been uploaded.',
-            errors: [],
-          });
+          duplicateImage = true;
+          return;
         }
 
         await client.query(
@@ -1139,6 +1140,18 @@ export class SasaPayKycService {
           [JSON.stringify(newImages), submission.id],
         );
       });
+
+      if (duplicateImage) {
+        await Promise.all(savedFiles.map(({ filePath }) => fs.rm(filePath, { force: true })));
+        return {
+          success: true,
+          code: 'KYC_IMAGE_ALREADY_UPLOADED',
+          message: 'This image has already been uploaded.',
+          errors: [],
+          uploadedDocuments: [],
+          submission: await this.getCurrentStatus(customerId),
+        };
+      }
 
       // Log successful image upload
       this.sasaPayLogger.logImageUpload(

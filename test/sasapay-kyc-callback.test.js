@@ -53,6 +53,46 @@ test('KYC upload accepts document_type and both compatibility aliases', async ()
   ]);
 });
 
+test('duplicate KYC image upload returns success with the existing code and message', async () => {
+  const service = Object.create(SasaPayKycService.prototype);
+  service.ensureEnabled = () => {};
+  service.maxUploadBytes = 20 * 1024 * 1024;
+  service.detectMimeType = () => 'image/jpeg';
+  service.ensureSystemCase = async () => 'submission-1';
+  service.getCurrentStatus = async () => ({ submissionId: 'submission-1', status: 'awaiting_documents' });
+  service.sasaPayLogger = { logIncomingImageUpload: () => {} };
+  service.db = {
+    queryOne: async (sql) => {
+      if (sql.includes('FROM document_policies')) {
+        return { accepted_mime_types: ['image/jpeg'], max_file_size_bytes: 20971520 };
+      }
+      if (sql.includes('FROM customer_applicant_details')) {
+        return {
+          id: 'submission-1',
+          customer_application_id: 21,
+          images: [{ type: 'document_front' }],
+          matched_policy_id: 5,
+          accepted_mime_types: ['image/jpeg'],
+          max_file_size_bytes: 20971520,
+        };
+      }
+      throw new Error('Unexpected query');
+    },
+  };
+
+  const result = await service.uploadImages(8, 'national_id', [{
+    fieldname: 'document_front',
+    mimetype: 'image/jpeg',
+    size: 3,
+    buffer: Buffer.from([0xff, 0xd8, 0xff]),
+  }]);
+
+  assert.equal(result.success, true);
+  assert.equal(result.code, 'KYC_IMAGE_ALREADY_UPLOADED');
+  assert.equal(result.message, 'This image has already been uploaded.');
+  assert.deepEqual(result.uploadedDocuments, []);
+});
+
 test('SasaPay rejection callback moves the customer application to pending admin review', async () => {
   const updates = [];
   const controller = Object.create(OnboardingController.prototype);

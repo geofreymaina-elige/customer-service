@@ -1,6 +1,8 @@
 import {
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
   Post,
   Req,
   UploadedFiles,
@@ -345,14 +347,18 @@ Approved or active processing submissions do not accept new images.
     }
   })
   @ApiResponse({
-    status: 409,
-    description: 'Conflict - Image already uploaded',
+    status: 201,
+    description: 'Image already uploaded - idempotent success',
     schema: {
       example: {
-        success: false,
+        success: true,
         message: 'This image has already been uploaded.',
         code: 'KYC_IMAGE_ALREADY_UPLOADED',
-        errors: []
+        errors: [],
+        data: {
+          uploadedDocuments: [],
+          submission: {}
+        }
       }
     }
   })
@@ -378,6 +384,7 @@ Approved or active processing submissions do not accept new images.
       fileSize: 20 * 1024 * 1024,
     },
   }))
+  @HttpCode(HttpStatus.CREATED)
   async uploadImages(
     @CurrentUser() user: AuthenticatedUser,
     @Req() request: Request,
@@ -389,13 +396,23 @@ Approved or active processing submissions do not accept new images.
       : typeof payload.documentType === 'string' ? payload.documentType
       : typeof payload.type === 'string' ? payload.type
       : undefined;
-    return {
-      success: true,
-      data: await this.sasaPayKyc.uploadImages(
-        user.id,
-        documentType,
-        files || [],
-      ),
-    };
+    const data = await this.sasaPayKyc.uploadImages(
+      user.id,
+      documentType,
+      files || [],
+    );
+    if (data.code === 'KYC_IMAGE_ALREADY_UPLOADED') {
+      return {
+        success: true,
+        code: data.code,
+        message: data.message,
+        errors: data.errors,
+        data: {
+          uploadedDocuments: data.uploadedDocuments,
+          submission: data.submission,
+        },
+      };
+    }
+    return { success: true, data };
   }
 }
