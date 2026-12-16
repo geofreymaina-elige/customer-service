@@ -31,6 +31,15 @@ export type UploadedKycFile = {
   buffer: Buffer;
 };
 
+type StoredKycImage = {
+  type: string;
+  filename: string;
+  url: string;
+  mime_type: string;
+  file_size: number;
+  uploaded_at: string;
+};
+
 @Injectable()
 export class SasaPayKycService {
   private readonly imageRoot = path.resolve(process.cwd(), 'uploads', 'images');
@@ -982,8 +991,16 @@ export class SasaPayKycService {
       }
     }
 
+    const submittedDocumentTypes = new Set(files.map((file) => file.fieldname));
+    const missingDocumentTypes = requiredDocumentTypes.filter(
+      (documentType) => !submittedDocumentTypes.has(documentType),
+    );
+    if (missingDocumentTypes.length) {
+      throw new BadRequestException(`Missing required images: ${missingDocumentTypes.join(', ')}`);
+    }
+
     const existingSubmission = await this.db.queryOne(
-      `SELECT ca.kyc_status, cad.sasapay_submission_status, cad.images
+      `SELECT ca.kyc_status, cad.sasapay_submission_status, cad.images, cad.identity_document_type
        FROM customer_applicant_details cad
        JOIN customer_applications ca ON ca.id = cad.customer_application_id
        WHERE ca.customer_id = $1
@@ -991,16 +1008,19 @@ export class SasaPayKycService {
        LIMIT 1`,
       [customerId],
     );
+    const isSameDocumentType =
+      existingSubmission?.kyc_status !== 'approved'
+      && existingSubmission?.identity_document_type?.trim().toUpperCase()
+        === IDENTITY_DOCUMENT_TYPE_BY_SASAPAY_TYPE[selectedDocumentType];
     const existingImageTypes = new Set(
-      (Array.isArray(existingSubmission?.images) ? existingSubmission.images : [])
-        .map((image) => image.type),
+      isSameDocumentType && Array.isArray(existingSubmission?.images)
+        ? existingSubmission.images.map((image) => image.type)
+        : [],
     );
-    const activeUploadStatuses = ['awaiting_documents', 'submitted_for_review'];
     if (
-      existingSubmission
-      && existingSubmission.kyc_status !== 'approved'
-      && activeUploadStatuses.includes(existingSubmission.sasapay_submission_status)
-      && files.some((file) => existingImageTypes.has(file.fieldname))
+      isSameDocumentType
+      && existingSubmission?.sasapay_submission_status === 'submitted_for_review'
+      && files.every((file) => existingImageTypes.has(file.fieldname))
     ) {
       return {
         code: 'KYC_IMAGE_ALREADY_UPLOADED',
@@ -1043,17 +1063,9 @@ export class SasaPayKycService {
 
     const acceptedMimeTypes = new Set<string>(submission.accepted_mime_types);
     const existingImages = Array.isArray(submission.images) ? submission.images : [];
-    const existingTypes = new Set(existingImages.map(img => img.type));
     
     for (const file of files) {
       const documentType = file.fieldname as KycDocumentType;
-      if (existingTypes.has(documentType)) {
-        return {
-          code: 'KYC_IMAGE_ALREADY_UPLOADED',
-          message: 'This image has already been uploaded.',
-          errors: [],
-        };
-      }
       if (file.size <= 0 || file.size > Math.min(submission.max_file_size_bytes, this.maxUploadBytes)) {
         throw new BadRequestException(`Image size exceeds the allowed limit for ${documentType}.`);
       }
@@ -1070,7 +1082,10 @@ export class SasaPayKycService {
     await fs.mkdir(applicationDirectory, { recursive: true, mode: 0o700 });
 
     let duplicateImage = false;
+    let transactionCompleted = false;
+    let imagesToPersist: StoredKycImage[] = [];
     const savedFiles: Array<{ file: UploadedKycFile; filePath: string; filename: string }> = [];
+    let persistedFiles: typeof savedFiles = [];
     try {
       for (const file of files) {
         const extension = this.extensionForMimeType(file.mimetype);
@@ -1085,7 +1100,7 @@ export class SasaPayKycService {
       }
 
       // Build new images array
-      const newImages = savedFiles.map(saved => ({
+      const newImages: StoredKycImage[] = savedFiles.map(saved => ({
         type: saved.file.fieldname,
         filename: saved.filename,
         url: `uploads/images/${applicationId}/${saved.filename}`,
@@ -1130,37 +1145,33 @@ export class SasaPayKycService {
           });
         }
 
-        const lockedExistingImages = Array.isArray(lockedSubmission.images)
-          ? lockedSubmission.images
-          : [];
-        const duplicateType = newImages
-          .map((image) => image.type)
-          .find((type) => lockedExistingImages.some((image) => image.type === type));
-        if (duplicateType) {
+        if (lockedSubmission.sasapay_submission_status === 'submitted_for_review') {
           duplicateImage = true;
           return;
         }
 
+        imagesToPersist = newImages;
         await client.query(
           `UPDATE customer_applicant_details
-           SET images = COALESCE(images, '[]'::jsonb) || $1::jsonb,
+           SET images = $1::jsonb,
                updated_at = NOW()
            WHERE id = $2
              AND application_type = 'sasapay_kyc'
-             AND sasapay_submission_status IN (
-               'awaiting_documents',
-               'submitted_for_review',
-               'psp_rejected',
-               'rejected',
-               'awaiting_requirements',
-               'psp_upload_failed'
-             )`,
-          [JSON.stringify(newImages), submission.id],
+             AND sasapay_submission_status = 'awaiting_documents'`,
+          [JSON.stringify(imagesToPersist), submission.id],
         );
       });
+      transactionCompleted = true;
+
+      const persistedTypes = new Set(imagesToPersist.map((image) => image.type));
+      persistedFiles = savedFiles.filter(({ file }) => persistedTypes.has(file.fieldname));
+      await Promise.all(
+        savedFiles
+          .filter(({ file }) => !persistedTypes.has(file.fieldname))
+          .map(({ filePath }) => fs.rm(filePath, { force: true })),
+      );
 
       if (duplicateImage) {
-        await Promise.all(savedFiles.map(({ filePath }) => fs.rm(filePath, { force: true })));
         return {
           code: 'KYC_IMAGE_ALREADY_UPLOADED',
           message: 'This image has already been uploaded.',
@@ -1168,14 +1179,25 @@ export class SasaPayKycService {
         };
       }
 
+      const newFilenames = new Set(persistedFiles.map(({ filename }) => filename));
+      const oldImagePaths = existingImages
+        .map((image) => image.filename)
+        .filter((filename): filename is string => typeof filename === 'string' && filename.length > 0)
+        .map((filename) => path.resolve(applicationDirectory, filename))
+        .filter((filePath) =>
+          filePath.startsWith(`${applicationDirectory}${path.sep}`)
+          && !newFilenames.has(path.basename(filePath)),
+        );
+      await Promise.all(oldImagePaths.map((filePath) => fs.rm(filePath, { force: true })));
+
       // Log successful image upload
       this.sasaPayLogger.logImageUpload(
         customerId,
         submission.customer_application_id,
         submission.id,
-        files.map((f) => f.fieldname),
+        persistedFiles.map(({ file }) => file.fieldname),
         200,
-        { uploadedDocuments: files.map((f) => f.fieldname), submissionId: submission.id },
+        { uploadedDocuments: persistedFiles.map(({ file }) => file.fieldname), submissionId: submission.id },
       );
 
       // Log to submission log table
@@ -1186,10 +1208,10 @@ export class SasaPayKycService {
         `customer_${customerId}`,
         {
           submissionStatus: submission.sasapay_submission_status || 'awaiting_documents',
-          uploadedDocuments: newImages,
+          uploadedDocuments: imagesToPersist,
           metadata: {
-            document_types: files.map(f => f.fieldname),
-            file_count: files.length,
+            document_types: persistedFiles.map(({ file }) => file.fieldname),
+            file_count: persistedFiles.length,
           },
         },
       );
@@ -1204,8 +1226,15 @@ export class SasaPayKycService {
         undefined,
         error,
       );
-      
-      await Promise.all(savedFiles.map(({ filePath }) => fs.rm(filePath, { force: true })));
+
+      const persistedTypes = new Set(
+        transactionCompleted ? imagesToPersist.map((image) => image.type) : [],
+      );
+      await Promise.all(
+        savedFiles
+          .filter(({ file }) => !persistedTypes.has(file.fieldname))
+          .map(({ filePath }) => fs.rm(filePath, { force: true })),
+      );
       throw error;
     }
 
@@ -1213,10 +1242,13 @@ export class SasaPayKycService {
     const status = await this.getCurrentStatus(customerId);
     if (status && status.requiredDocuments.length === 0) {
       await this.submitForReview(customerId, status.submissionId);
-      return { uploadedDocuments: files.map((file) => file.fieldname), submission: await this.getCurrentStatus(customerId) };
+      return {
+        uploadedDocuments: persistedFiles.map(({ file }) => file.fieldname),
+        submission: await this.getCurrentStatus(customerId),
+      };
     }
 
-    return { uploadedDocuments: files.map((file) => file.fieldname), submission: status };
+    return { uploadedDocuments: persistedFiles.map(({ file }) => file.fieldname), submission: status };
   }
 
   /**

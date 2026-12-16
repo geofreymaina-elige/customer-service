@@ -73,9 +73,14 @@ test('duplicate KYC image upload returns the standard success data shape', async
         return {
           kyc_status: 'pending',
           sasapay_submission_status: 'submitted_for_review',
+          identity_document_type: 'NATIONAL_ID',
           id: 'submission-1',
           customer_application_id: 21,
-          images: [{ type: 'document_front' }],
+          images: [
+            { type: 'document_front' },
+            { type: 'document_back' },
+            { type: 'selfie' },
+          ],
           matched_policy_id: 5,
           accepted_mime_types: ['image/jpeg'],
           max_file_size_bytes: 20971520,
@@ -90,6 +95,16 @@ test('duplicate KYC image upload returns the standard success data shape', async
     mimetype: 'image/jpeg',
     size: 3,
     buffer: Buffer.from([0xff, 0xd8, 0xff]),
+  }, {
+    fieldname: 'document_back',
+    mimetype: 'image/jpeg',
+    size: 3,
+    buffer: Buffer.from([0xff, 0xd8, 0xff]),
+  }, {
+    fieldname: 'selfie',
+    mimetype: 'image/jpeg',
+    size: 3,
+    buffer: Buffer.from([0xff, 0xd8, 0xff]),
   }]);
 
   assert.equal(result.code, 'KYC_IMAGE_ALREADY_UPLOADED');
@@ -98,6 +113,100 @@ test('duplicate KYC image upload returns the standard success data shape', async
   assert.equal('uploadedDocuments' in result, false);
   assert.equal('submission' in result, false);
   assert.equal(ensureSystemCaseCalls, 0);
+});
+
+test('replaces every image when a complete KYC document set is resubmitted', async () => {
+  const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'kyc-mixed-duplicate-upload-test-'));
+  const updates = [];
+  const submittedForReview = [];
+  const service = Object.create(SasaPayKycService.prototype);
+  service.ensureEnabled = () => {};
+  service.maxUploadBytes = 20 * 1024 * 1024;
+  service.detectMimeType = () => 'image/jpeg';
+  service.imageRoot = tempDirectory;
+  service.ensureSystemCase = async () => 'submission-1';
+  service.getCurrentStatus = async () => ({
+    submissionId: 'submission-1',
+    requiredDocuments: [],
+  });
+  service.submitForReview = async (customerId, submissionId) => {
+    submittedForReview.push({ customerId, submissionId });
+  };
+  service.logSubmissionEvent = async () => {};
+  service.sasaPayLogger = {
+    logIncomingImageUpload: () => {},
+    logImageUpload: () => {},
+  };
+  service.db = {
+    queryOne: async (sql) => {
+      if (sql.includes('SELECT accepted_mime_types, max_file_size_bytes')) {
+        return { accepted_mime_types: ['image/jpeg'], max_file_size_bytes: 20971520 };
+      }
+      if (sql.includes('SELECT ca.kyc_status, cad.sasapay_submission_status, cad.images')) {
+        return {
+          kyc_status: 'rejected',
+          sasapay_submission_status: 'awaiting_documents',
+          identity_document_type: 'NATIONAL_ID',
+          images: [{ type: 'document_front' }, { type: 'selfie' }],
+        };
+      }
+      if (sql.includes('SELECT cad.id, cad.customer_application_id')) {
+        return {
+          id: 'submission-1',
+          customer_application_id: 21,
+          required_documents: ['document_front', 'document_back', 'selfie'],
+          sasapay_submission_status: 'awaiting_documents',
+          images: [{ type: 'document_front' }, { type: 'selfie' }],
+          matched_policy_id: 5,
+          accepted_mime_types: ['image/jpeg'],
+          max_file_size_bytes: 20971520,
+        };
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+    transaction: async (callback) => callback({
+      query: async (sql, params) => {
+        if (sql.includes('FOR UPDATE')) {
+          return {
+            rows: [{
+              kyc_status: 'rejected',
+              sasapay_submission_status: 'awaiting_documents',
+              images: [{ type: 'document_front' }, { type: 'selfie' }],
+            }],
+          };
+        }
+        updates.push({ sql, params });
+        return { rows: [] };
+      },
+    }),
+  };
+
+  const image = (fieldname) => ({
+    fieldname,
+    originalname: `${fieldname}.jpg`,
+    mimetype: 'image/jpeg',
+    size: 3,
+    buffer: Buffer.from([0xff, 0xd8, 0xff]),
+  });
+
+  try {
+    const result = await service.uploadImages(10, 'national_id', [
+      image('document_front'),
+      image('document_back'),
+      image('selfie'),
+    ]);
+
+    const imageUpdate = updates.find(({ sql }) => sql.includes('SET images ='));
+    assert.ok(imageUpdate);
+    assert.deepEqual(
+      JSON.parse(imageUpdate.params[0]).map(({ type }) => type),
+      ['document_front', 'document_back', 'selfie'],
+    );
+    assert.deepEqual(result.uploadedDocuments, ['document_front', 'document_back', 'selfie']);
+    assert.deepEqual(submittedForReview, [{ customerId: 10, submissionId: 'submission-1' }]);
+  } finally {
+    await fs.rm(tempDirectory, { recursive: true, force: true });
+  }
 });
 
 test('customer upload preparation does not reopen a submission already in review', async () => {
@@ -356,6 +465,7 @@ test('KYC upload timeline events append separate rows with their actual event ty
 
 test('customer image upload creates a missing SasaPay KYC submission from the active policy', async () => {
   const queries = [];
+  const submittedForReview = [];
   const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'sasapay-kyc-upload-'));
   const service = Object.create(SasaPayKycService.prototype);
   service.config = { get: () => true };
@@ -379,9 +489,12 @@ test('customer image upload creates a missing SasaPay KYC submission from the ac
   };
   service.getCurrentStatus = async () => ({
     submissionId: 34,
-    status: 'awaiting_documents',
-    requiredDocuments: ['document_back', 'selfie'],
+    status: 'submitted_for_review',
+    requiredDocuments: [],
   });
+  service.submitForReview = async (customerId, submissionId) => {
+    submittedForReview.push({ customerId, submissionId });
+  };
   service.db = {
     transaction: async (callback) => callback({
       query: async (sql, params) => {
@@ -445,13 +558,22 @@ test('customer image upload creates a missing SasaPay KYC submission from the ac
   };
 
   try {
-    const result = await service.uploadImages(8, 'national_id', [{
-      fieldname: 'document_front',
-      originalname: 'front.jpg',
-      mimetype: 'image/jpeg',
-      size: 3,
-      buffer: Buffer.from([0xff, 0xd8, 0xff]),
-    }]);
+    const result = await service.uploadImages(8, 'passport', [
+      {
+        fieldname: 'document_front',
+        originalname: 'front.jpg',
+        mimetype: 'image/jpeg',
+        size: 3,
+        buffer: Buffer.from([0xff, 0xd8, 0xff]),
+      },
+      {
+        fieldname: 'selfie',
+        originalname: 'selfie.jpg',
+        mimetype: 'image/jpeg',
+        size: 3,
+        buffer: Buffer.from([0xff, 0xd8, 0xff]),
+      },
+    ]);
 
     const insert = queries.find(({ sql }) => sql.includes('INSERT INTO customer_applicant_details'));
     assert.ok(insert);
@@ -459,14 +581,92 @@ test('customer image upload creates a missing SasaPay KYC submission from the ac
     assert.equal(insert.params[0], 21);
     assert.equal(insert.params[1], 8);
     assert.equal(insert.params[2], 31553);
-    assert.equal(insert.params[4], 'NATIONAL_ID');
-    assert.deepEqual(insert.params[13], ['document_front', 'document_back', 'selfie']);
-    assert.deepEqual(result.uploadedDocuments, ['document_front']);
+    assert.equal(insert.params[4], 'PASSPORT');
+    assert.deepEqual(insert.params[13], ['document_front', 'selfie']);
+    assert.deepEqual(result.uploadedDocuments, ['document_front', 'selfie']);
     assert.equal(result.submission.submissionId, 34);
+    assert.deepEqual(submittedForReview, [{ customerId: 8, submissionId: 34 }]);
     assert.equal(queries.some(({ sql }) => sql.includes('INSERT INTO jobs')), false);
   } finally {
     await fs.rm(tempDirectory, { recursive: true, force: true });
   }
+});
+
+test('rejects incomplete National ID images before creating or saving a submission', async () => {
+  let ensureSystemCaseCalls = 0;
+  const service = Object.create(SasaPayKycService.prototype);
+  service.ensureEnabled = () => {};
+  service.maxUploadBytes = 20 * 1024 * 1024;
+  service.detectMimeType = () => 'image/jpeg';
+  service.sasaPayLogger = { logIncomingImageUpload: () => {} };
+  service.ensureSystemCase = async () => {
+    ensureSystemCaseCalls += 1;
+    return 'submission-1';
+  };
+  service.db = {
+    queryOne: async (sql) => {
+      if (sql.includes('SELECT accepted_mime_types, max_file_size_bytes')) {
+        return { accepted_mime_types: ['image/jpeg'], max_file_size_bytes: 20971520 };
+      }
+      if (sql.includes('SELECT ca.kyc_status, cad.sasapay_submission_status')) return null;
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+  };
+
+  const image = (fieldname) => ({
+    fieldname,
+    originalname: `${fieldname}.jpg`,
+    mimetype: 'image/jpeg',
+    size: 3,
+    buffer: Buffer.from([0xff, 0xd8, 0xff]),
+  });
+
+  await assert.rejects(
+    service.uploadImages(10, 'national_id', [image('document_front'), image('selfie')]),
+    /Missing required images: document_back/,
+  );
+  assert.equal(ensureSystemCaseCalls, 0);
+});
+
+test('does not complete an existing partial submission with only the missing image', async () => {
+  let ensureSystemCaseCalls = 0;
+  const service = Object.create(SasaPayKycService.prototype);
+  service.ensureEnabled = () => {};
+  service.maxUploadBytes = 20 * 1024 * 1024;
+  service.detectMimeType = () => 'image/jpeg';
+  service.sasaPayLogger = { logIncomingImageUpload: () => {} };
+  service.ensureSystemCase = async () => {
+    ensureSystemCaseCalls += 1;
+    return 'submission-1';
+  };
+  service.db = {
+    queryOne: async (sql) => {
+      if (sql.includes('SELECT accepted_mime_types, max_file_size_bytes')) {
+        return { accepted_mime_types: ['image/jpeg'], max_file_size_bytes: 20971520 };
+      }
+      if (sql.includes('SELECT ca.kyc_status, cad.sasapay_submission_status')) {
+        return {
+          kyc_status: 'rejected',
+          sasapay_submission_status: 'awaiting_documents',
+          identity_document_type: 'NATIONAL_ID',
+          images: [{ type: 'document_front' }, { type: 'selfie' }],
+        };
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+  };
+
+  await assert.rejects(
+    service.uploadImages(10, 'national_id', [{
+      fieldname: 'document_back',
+      originalname: 'document_back.jpg',
+      mimetype: 'image/jpeg',
+      size: 3,
+      buffer: Buffer.from([0xff, 0xd8, 0xff]),
+    }]),
+    /Missing required images: document_front, selfie/,
+  );
+  assert.equal(ensureSystemCaseCalls, 0);
 });
 
 test('customer upload bootstrap does not reopen an existing non-uploadable submission', async () => {

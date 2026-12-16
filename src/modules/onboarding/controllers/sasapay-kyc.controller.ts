@@ -187,6 +187,7 @@ Upload secondary KYC images for review.
 - Send \`document_type\` as \`national_id\`, \`passport\`, or \`alien_id\`.
 - National ID: send \`document_front\`, \`document_back\`, and \`selfie\`.
 - Passport or Alien ID: send \`document_front\` and \`selfie\`.
+- Send the complete required set for the selected type in one request; partial image submissions are rejected.
 - Maximum 3 files, 20 MB per file.
 - Accepted formats: JPEG, PNG, and WebP.
 - \`documentType\` and \`type\` are compatibility aliases.
