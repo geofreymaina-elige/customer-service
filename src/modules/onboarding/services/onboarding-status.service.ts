@@ -86,13 +86,28 @@ export class OnboardingStatusService {
       || unsupportedKycRequired
       || initialKycImagesMissing
       || application?.sasapay_account_status === 'AWAITING_KYC_UPLOAD';
-    const requiredDocuments: string[] = kycSubmission?.requiredDocuments?.length
-      ? kycSubmission.requiredDocuments
-      : shouldUseDefaultRequirements
-        ? readiness.requiredDocuments.length
-          ? readiness.requiredDocuments
-          : ['document_front', 'document_back', 'selfie']
-        : [];
+    const hasKycDocumentRequest =
+      shouldUseDefaultRequirements
+      || (
+        ['awaiting_documents', 'awaiting_requirements'].includes(kycSubmission?.status)
+        && !!kycSubmission?.requiredDocuments.length
+      );
+    const requiredDocumentsForAllowedTypes = hasKycDocumentRequest
+      ? [...new Set(
+        readiness.allowedDocuments.flatMap((documentType) =>
+          KycReadinessService.getRequiredDocuments(documentType),
+        ),
+      )]
+      : [];
+    const requiredDocuments: string[] = requiredDocumentsForAllowedTypes.length
+      ? requiredDocumentsForAllowedTypes
+      : readiness.requiredDocuments.length
+        ? readiness.requiredDocuments
+        : kycSubmission?.requiredDocuments?.length
+          ? kycSubmission.requiredDocuments
+          : shouldUseDefaultRequirements
+            ? ['document_front', 'document_back', 'selfie']
+            : [];
     if (
       application?.sasapay_account_status === 'AWAITING_KYC_UPLOAD'
       && applicationStatus !== 'manual_kyc_required'

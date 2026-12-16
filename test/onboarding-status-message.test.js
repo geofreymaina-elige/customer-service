@@ -52,6 +52,7 @@ function createNextActionWalletService({
   pinSet = false,
   activeDevice = true,
   otpJob = null,
+  configuredDocumentTypes = ['national_id', 'passport', 'alien_id'],
   ensureSystemCase = async () => {},
 }) {
   const database = {
@@ -62,7 +63,7 @@ function createNextActionWalletService({
           ? {
             ...kycDetails,
             kyc_source: kycDetails.application_type,
-            configured_document_types: ['national_id', 'passport', 'alien_id'],
+            configured_document_types: configuredDocumentTypes,
           }
           : null;
       }
@@ -286,6 +287,7 @@ test('onboarding next actions use the app workflow actions without returning nul
       expected: 'upload_kyc_documents',
       expectedApplicationStatus: 'requires_kyc_upload',
       expectedAllowedDocuments: ['national_id', 'passport', 'alien_id'],
+      expectedRequiredDocuments: ['document_front', 'document_back', 'selfie'],
     },
     {
       name: 'limits allowed document types to the current type after a partial upload',
@@ -307,6 +309,32 @@ test('onboarding next actions use the app workflow actions without returning nul
       },
       expected: 'upload_kyc_documents',
       expectedAllowedDocuments: ['passport'],
+      expectedRequiredDocuments: ['document_front', 'selfie'],
+    },
+    {
+      name: 'returns all images required by the allowed National ID type',
+      input: {
+        application: {
+          kyc_status: 'requires_kyc_upload',
+          sasapay_account_number: '2196141',
+        },
+        wallet: { uuid: 'wallet-id', status: 'locked' },
+        kycStatus: 'awaiting_documents',
+        requiredDocuments: ['document_front', 'selfie'],
+        configuredDocumentTypes: ['national_id'],
+        kycDetails: {
+          application_type: 'sasapay_kyc',
+          identity_document_type: 'PASSPORT',
+          identity_document_number: '24560529',
+          sasapay_submission_status: 'awaiting_documents',
+          sasapay_required_documents: ['document_front', 'selfie'],
+          sasapay_images: [],
+        },
+      },
+      expected: 'upload_kyc_documents',
+      expectedApplicationStatus: 'requires_kyc_upload',
+      expectedRequiredDocuments: ['document_front', 'document_back', 'selfie'],
+      expectedAllowedDocuments: ['national_id'],
     },
     {
       name: 'does not request OTP again while accepted OTP processing is queued',
