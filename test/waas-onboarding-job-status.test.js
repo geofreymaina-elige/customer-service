@@ -1,6 +1,9 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
 const { test } = require('node:test');
 const { WaasOnboardingJobService } = require('../dist/src/modules/onboarding/services/waas-onboarding-job.service.js');
 
@@ -53,6 +56,49 @@ function makeState(submissionId) {
     },
   };
 }
+
+test('legacy passport KYC image transfer requires front and selfie but not back', async () => {
+  const downloads = [];
+  const service = Object.create(WaasOnboardingJobService.prototype);
+  service.config = { get: () => false };
+  service.astppImagesBaseUrl = 'https://images.example.test';
+  service.logger = { log: () => {}, warn: () => {} };
+  service.db = {
+    query: async (sql) => {
+      if (sql.includes('SELECT cad.id::text AS submission_id')) return { rows: [] };
+      return {
+        rows: [{
+          pg_application_id: 7,
+          astpp_application_id: 710001,
+          application_type: 'wallet_kyc',
+          identity_document_type: 'PASSPORT',
+          doc_front_url: 'passport-front.jpg',
+          doc_back_url: null,
+          passport_photo_url: 'selfie.jpg',
+          images: [],
+        }],
+      };
+    },
+  };
+  service.downloadIfMissing = async (url) => { downloads.push(url); };
+
+  const temporaryDirectory = path.join(os.tmpdir(), 'kyc_987654321_710001');
+  try {
+    const result = await service.step2_FetchKycImagesViaHttp(
+      { customerId: 987654321, astppId: 103995, applicationId: null },
+      { step: 'fetch_images' },
+    );
+
+    assert.deepEqual(result.images.requiredDocuments, ['document_front', 'selfie']);
+    assert.ok(result.images.front);
+    assert.equal(result.images.back, undefined);
+    assert.ok(result.images.selfie);
+    assert.equal(downloads.length, 2);
+    assert.ok(downloads.every((url) => !url.includes('passport-back')));
+  } finally {
+    await fs.rm(temporaryDirectory, { recursive: true, force: true });
+  }
+});
 
 test('legacy KYC upload moves the SasaPay account to awaiting approval', async () => {
   const {

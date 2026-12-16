@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { DatabaseService } from '../../../core/database/database.service';
 import { normalizePhoneNumber } from '../../../core/utils/phone-number.util';
-import { isSasaPayAutoOnboardingSupported, mapAstppToPostgres } from '../../../core/constants';
+import { mapAstppToPostgres } from '../../../core/constants';
 import { AstppAdapterService, AstppCustomerRecord } from '../../astpp/astpp-adapter.service';
 import { DeviceGatekeeperService } from '../../devices/services/device-gatekeeper.service';
 import { SecureJwtService } from '../../../core/auth/jwt.service';
@@ -20,6 +20,7 @@ import { EventService } from '../../../core/events/event.service';
 import { EventType } from '../../../core/events/event-type.enum';
 import { OnboardUserDeviceDto } from '../dto/onboarding.dto';
 import { OnboardingStatusService } from './onboarding-status.service';
+import { KycReadinessService } from './kyc-readiness.service';
 
 @Injectable()
 export class OnboardingService {
@@ -248,48 +249,11 @@ export class OnboardingService {
     if (existingWallet) {
       this.logger.log(`[ONBOARDING] Customer ${customer.id} already has a wallet — skipping WaaS job enqueue`);
     } else {
-      const kycDetails = await this.db.queryOne<{
-        application_type: string;
-        identity_document_type: string | null;
-        identity_document_number: string | null;
-        sasapay_submission_status: string | null;
-        required_documents: string[] | null;
-        images: Array<{ type?: string }> | null;
-      }>(
-        `SELECT cad.application_type, cad.identity_document_type, cad.identity_document_number,
-                cad.sasapay_submission_status, cad.required_documents, cad.images
-         FROM customer_applications ca
-         JOIN customer_applicant_details cad ON cad.customer_application_id = ca.id
-         WHERE ca.customer_id = $1
-           AND cad.application_type IN ('sasapay_kyc', 'wallet_kyc', 'primary_kyc')
-         ORDER BY
-           CASE cad.application_type
-             WHEN 'sasapay_kyc' THEN 1
-             WHEN 'wallet_kyc' THEN 2
-             ELSE 3
-           END,
-           ca.created_at DESC,
-           cad.updated_at DESC
-         LIMIT 1`,
-        [customer.id],
-      );
-      const hasSasaPayKyc = kycDetails?.application_type === 'sasapay_kyc';
-      const uploadedDocumentTypes = new Set((kycDetails?.images ?? []).map((image) => image.type));
-      const hasAllSasaPayDocuments = !!kycDetails?.required_documents?.length
-        && kycDetails.required_documents.every((documentType) => uploadedDocumentTypes.has(documentType));
-      const canStartSasaPayOnboarding = !!kycDetails?.identity_document_number
-        && isSasaPayAutoOnboardingSupported(kycDetails.identity_document_type)
-        && (
-          !hasSasaPayKyc
-          || (
-            kycDetails.sasapay_submission_status === 'approved_for_psp'
-            && hasAllSasaPayDocuments
-          )
-        );
+      const readiness = await KycReadinessService.getCustomerReadiness(this.db, customer.id);
 
-      if (!canStartSasaPayOnboarding) {
+      if (!readiness.canStartOnboarding) {
         this.logger.log(
-          `[ONBOARDING] Skipping WaaS job for customer ${customer.id}: KYC is unsupported, incomplete, or awaiting SasaPay approval`,
+          `[ONBOARDING] Skipping WaaS job for customer ${customer.id}: KYC readiness is ${readiness.reason}`,
         );
       } else {
         // Guard B: skip if a pending/running onboarding job already exists.

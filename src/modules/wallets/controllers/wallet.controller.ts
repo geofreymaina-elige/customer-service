@@ -67,7 +67,7 @@ Determines the customer's current onboarding state and returns the next action t
 - \`wait_for_update\` → Allow app preview while KYC is under review or being processed; do not prompt for OTP during review
 - \`start_onboarding\` → Register or refresh the device session to begin onboarding
 - \`verify_otp\` → A SasaPay OTP is awaiting customer verification
-- \`upload_kyc_documents\` → An active secondary KYC submission is awaiting documents
+- \`upload_kyc_documents\` → KYC images are required; use \`nextAction.allowedDocuments\` to choose a supported document type
 - \`set_pin\` → Application is approved and wallet is active, but no PIN is set
 - \`make_transaction\` → Application is approved, wallet is active, and PIN/device are ready
 
@@ -173,7 +173,8 @@ Determines the customer's current onboarding state and returns the next action t
               nextAction: {
                 type: 'upload_kyc_documents',
                 method: 'POST',
-                endpoint: '/api/v2/customers/kyc/submissions/images'
+                endpoint: '/api/v2/customers/kyc/submissions/images',
+                allowedDocuments: ['national_id', 'passport', 'alien_id']
               }
             }
           }

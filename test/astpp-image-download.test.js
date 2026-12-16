@@ -103,13 +103,23 @@ test('real ASTPP KYC image download for the configured customer', {
     );
 
     assert.equal(result.step, 'upload_kyc');
-    assert.ok(result.images?.front && result.images?.back && result.images?.selfie);
-    for (const imagePath of [result.images.front, result.images.back, result.images.selfie]) {
+    assert.ok(result.images?.front && result.images?.selfie);
+    if (result.images.requiredDocuments.includes('document_back')) {
+      assert.ok(result.images.back);
+    }
+    const requiredImagePaths = result.images.requiredDocuments.map((documentType) => ({
+      document_front: result.images.front,
+      document_back: result.images.back,
+      selfie: result.images.selfie,
+    })[documentType]);
+    for (const imagePath of requiredImagePaths) {
       const image = await fs.stat(imagePath);
       assert.ok(image.isFile() && image.size > 0, 'Downloaded KYC image must be a non-empty file');
     }
 
-    console.log(`Successfully downloaded three KYC images for ASTPP ID ${astppId}; file contents were not displayed.`);
+    console.log(
+      `Successfully downloaded the required KYC images for ASTPP ID ${astppId}; file contents were not displayed.`,
+    );
   } finally {
     axios.get = originalGet;
     os.tmpdir = originalTmpdir;

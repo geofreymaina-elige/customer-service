@@ -13,23 +13,16 @@ import * as path from 'path';
 import { DatabaseService } from '../../../core/database/database.service';
 import { SasaPayLogger } from '../../../core/logging/sasapay-logger.service';
 import { EventType } from '../../../core/events/event-type.enum';
-
-const DOCUMENT_TYPES = ['document_front', 'document_back', 'selfie'] as const;
-const SASAPAY_ACCEPTED_DOCUMENT_TYPES = ['national_id', 'passport', 'alien_id'] as const;
-type KycDocumentType = typeof DOCUMENT_TYPES[number];
-type SasaPayDocumentType = typeof SASAPAY_ACCEPTED_DOCUMENT_TYPES[number];
-
-const REQUIRED_DOCUMENTS_BY_TYPE: Record<SasaPayDocumentType, KycDocumentType[]> = {
-  national_id: ['document_front', 'document_back', 'selfie'],
-  passport: ['document_front', 'selfie'],
-  alien_id: ['document_front', 'selfie'],
-};
-
-const IDENTITY_DOCUMENT_TYPE_BY_SASAPAY_TYPE: Record<SasaPayDocumentType, string> = {
-  national_id: 'NATIONAL_ID',
-  passport: 'PASSPORT',
-  alien_id: 'ALIEN_CARD',
-};
+import {
+  IDENTITY_DOCUMENT_TYPE_BY_SASAPAY_TYPE,
+  KYC_IMAGE_TYPES as DOCUMENT_TYPES,
+  REQUIRED_DOCUMENTS_BY_TYPE,
+  SASAPAY_DOCUMENT_TYPES as SASAPAY_ACCEPTED_DOCUMENT_TYPES,
+} from './kyc-readiness.service';
+import type {
+  KycImageType as KycDocumentType,
+  SasaPayDocumentType,
+} from './kyc-readiness.service';
 export type UploadedKycFile = {
   fieldname: string;
   originalname: string;

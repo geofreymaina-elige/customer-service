@@ -184,7 +184,7 @@ show the raw error as an unhandled app failure.
 - \`nextAction.type: "wait_for_update"\` → Allow app preview while KYC is being processed.
 - \`nextAction.type: "start_onboarding"\` → Register or refresh the device session to begin onboarding
 - \`nextAction.type: "verify_otp"\` → A SasaPay OTP is awaiting customer verification
-- \`nextAction.type: "upload_kyc_documents"\` → An active secondary KYC submission is awaiting documents
+- \`nextAction.type: "upload_kyc_documents"\` → KYC images are required; use \`nextAction.allowedDocuments\` to choose a supported document type
 - \`nextAction.type: "set_pin"\` → Application is approved and wallet is active, but no PIN is set
 - \`nextAction.type: "make_transaction"\` → Application is approved, wallet is active, and PIN/device are ready
 
@@ -225,6 +225,8 @@ show the raw error as an unhandled app failure.
 **Endpoint** \`POST /api/v2/customers/kyc/submissions/images\` - Upload documents
 
 **Purpose** Secondary KYC verification for customers whose initial KYC was rejected for SasaPay KYC fitness. Allows submitting clear identity documents (front, back, selfie) for re-verification and compliance review.
+
+Use the customer-specific \`nextAction.allowedDocuments\` list from onboarding status when choosing \`document_type\`.
 
 **Authentication** X-API-Key + Bearer (app access token)
 

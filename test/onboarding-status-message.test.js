@@ -22,6 +22,7 @@ function createWalletService({
       if (sql.includes('FROM customer_wallets')) {
         return walletStatus ? { uuid: 'wallet-id', status: walletStatus } : null;
       }
+      if (sql.includes('AS kyc_source')) return null;
       if (sql.includes('SELECT cad.identity_document_type')) return null;
       if (sql.includes('FROM customer_applications')) {
         return applicationStatus
@@ -56,6 +57,15 @@ function createNextActionWalletService({
   const database = {
     queryOne: async (sql) => {
       if (sql.includes('FROM customer_wallets')) return wallet;
+      if (sql.includes('AS kyc_source')) {
+        return kycDetails
+          ? {
+            ...kycDetails,
+            kyc_source: kycDetails.application_type,
+            configured_document_types: ['national_id', 'passport', 'alien_id'],
+          }
+          : null;
+      }
       if (sql.includes('SELECT cad.identity_document_type')) return kycDetails;
       if (sql.includes('FROM customer_applications')) return application;
       if (sql.includes('FROM customer_pins')) return pinSet ? { id: 1 } : null;
@@ -238,6 +248,67 @@ test('onboarding next actions use the app workflow actions without returning nul
       expectedRequiredDocuments: ['document_front', 'document_back', 'selfie'],
     },
     {
+      name: 'routes initial onboarding to KYC upload when a National ID selfie is missing',
+      input: {
+        application: { kyc_status: 'pending' },
+        kycDetails: {
+          identity_document_type: 'NATIONAL_ID',
+          identity_document_number: '24560529',
+          application_type: 'primary_kyc',
+          primary_doc_front: 'front.jpg',
+          primary_doc_back: 'back.jpg',
+          primary_selfie: null,
+        },
+      },
+      expected: 'upload_kyc_documents',
+      expectedApplicationStatus: 'requires_kyc_upload',
+      expectedRequiredDocuments: ['document_front', 'document_back', 'selfie'],
+      expectedAllowedDocuments: ['national_id', 'passport', 'alien_id'],
+    },
+    {
+      name: 'offers alternative document types for a rejected wallet KYC replacement',
+      input: {
+        application: {
+          kyc_status: 'rejected',
+          sasapay_account_number: '2196141',
+        },
+        wallet: { uuid: 'wallet-id', status: 'locked' },
+        kycStatus: 'awaiting_documents',
+        requiredDocuments: ['document_front', 'selfie'],
+        kycDetails: {
+          application_type: 'sasapay_kyc',
+          identity_document_type: 'PASSPORT',
+          identity_document_number: '24560529',
+          sasapay_submission_status: 'awaiting_documents',
+          sasapay_images: [],
+        },
+      },
+      expected: 'upload_kyc_documents',
+      expectedApplicationStatus: 'requires_kyc_upload',
+      expectedAllowedDocuments: ['national_id', 'passport', 'alien_id'],
+    },
+    {
+      name: 'limits allowed document types to the current type after a partial upload',
+      input: {
+        application: {
+          kyc_status: 'requires_kyc_upload',
+          sasapay_account_number: '2196141',
+        },
+        wallet: { uuid: 'wallet-id', status: 'locked' },
+        kycStatus: 'awaiting_documents',
+        requiredDocuments: ['selfie'],
+        kycDetails: {
+          application_type: 'sasapay_kyc',
+          identity_document_type: 'PASSPORT',
+          identity_document_number: '24560529',
+          sasapay_submission_status: 'awaiting_documents',
+          sasapay_images: [{ type: 'document_front' }],
+        },
+      },
+      expected: 'upload_kyc_documents',
+      expectedAllowedDocuments: ['passport'],
+    },
+    {
       name: 'does not request OTP again while accepted OTP processing is queued',
       input: {
         application: { kyc_status: 'pending', sasapay_request_id: 'request-1' },
@@ -415,6 +486,9 @@ test('onboarding next actions use the app workflow actions without returning nul
       if (scenario.expectedRequiredDocuments) {
         assert.deepEqual(result.requiredDocuments, scenario.expectedRequiredDocuments);
       }
+      if (scenario.expectedAllowedDocuments) {
+        assert.deepEqual(result.nextAction.allowedDocuments, scenario.expectedAllowedDocuments);
+      }
       if (scenario.expectedMessage) {
         assert.equal(result.message, scenario.expectedMessage);
       }
@@ -484,6 +558,44 @@ function createOnboardingService({
     }),
     queryOne: async (sql) => {
       if (sql.includes('FROM customer_wallets')) return hasWallet ? { id: 55 } : null;
+      if (sql.includes('AS kyc_source')) {
+        const useDefault = (key, fallback) =>
+          Object.prototype.hasOwnProperty.call(onboardingKyc, key)
+            ? onboardingKyc[key]
+            : fallback;
+        return {
+          ...onboardingKyc,
+          kyc_source: onboardingKyc.application_type,
+          sasapay_submission_status: onboardingKyc.sasapay_submission_status,
+          sasapay_required_documents: onboardingKyc.required_documents,
+          sasapay_images: onboardingKyc.images,
+          configured_document_types: ['national_id', 'passport', 'alien_id'],
+          wallet_doc_front: useDefault(
+            'wallet_doc_front',
+            onboardingKyc.application_type === 'wallet_kyc' ? 'front.jpg' : null,
+          ),
+          wallet_doc_back: useDefault(
+            'wallet_doc_back',
+            onboardingKyc.application_type === 'wallet_kyc' ? 'back.jpg' : null,
+          ),
+          wallet_selfie: useDefault(
+            'wallet_selfie',
+            onboardingKyc.application_type === 'wallet_kyc' ? 'selfie.jpg' : null,
+          ),
+          primary_doc_front: useDefault(
+            'primary_doc_front',
+            onboardingKyc.application_type === 'primary_kyc' ? 'front.jpg' : null,
+          ),
+          primary_doc_back: useDefault(
+            'primary_doc_back',
+            onboardingKyc.application_type === 'primary_kyc' ? 'back.jpg' : null,
+          ),
+          primary_selfie: useDefault(
+            'primary_selfie',
+            onboardingKyc.application_type === 'primary_kyc' ? 'selfie.jpg' : null,
+          ),
+        };
+      }
       if (sql.includes('FROM customer_applications ca') && sql.includes('customer_applicant_details cad')) {
         return onboardingKyc;
       }
@@ -724,6 +836,32 @@ test('device onboarding does not enqueue for a document type unsupported by Sasa
   const result = await service.onboardUserDevice({ astpp_id: '31553' });
 
   assert.equal(result.otpPending, false);
+  assert.equal(enqueuedJobs.length, 0);
+});
+
+test('device onboarding does not enqueue when a required source KYC image is missing', async () => {
+  const astppCustomer = {
+    accountId: 31553,
+    accountNumber: '254700000001',
+    firstName: 'Ada',
+    lastName: 'Customer',
+    applicationStatus: 1,
+  };
+  const { service, enqueuedJobs } = createOnboardingService({
+    astppCustomer,
+    hasWallet: false,
+    onboardingKyc: {
+      application_type: 'primary_kyc',
+      identity_document_type: 'NATIONAL_ID',
+      identity_document_number: '24560529',
+      primary_doc_front: 'front.jpg',
+      primary_doc_back: 'back.jpg',
+      primary_selfie: null,
+    },
+  });
+
+  await service.onboardUserDevice({ astpp_id: '31553' });
+
   assert.equal(enqueuedJobs.length, 0);
 });
 

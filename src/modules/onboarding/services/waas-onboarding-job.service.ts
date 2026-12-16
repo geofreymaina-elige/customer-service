@@ -7,10 +7,11 @@ import { SasaPayWalletConfirmation, SasaPayWaasService } from './sasapay-waas.se
 import { SasaPayKycService } from './sasapay-kyc.service';
 import { JobService } from '../../../core/jobs/job.service';
 import {
-  isSasaPayAutoOnboardingSupported,
   mapAstppToPostgres,
   mapPostgresToSasaPay,
 } from '../../../core/constants';
+import { KycReadinessService } from './kyc-readiness.service';
+import type { KycImageType } from './kyc-readiness.service';
 import * as fsPromises from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
@@ -288,25 +289,7 @@ export class WaasOnboardingJobService {
       customer = await this.fetchFromMysqlAndUpsert(payload.astppId);
     }
 
-    // --- 1b. Prefer SasaPay KYC exclusively when a submission exists ---
-    const kycDetails = await this.db.queryOne(
-      `SELECT cad.identity_document_type, cad.identity_document_number, cad.application_type,
-              cad.sasapay_submission_status, cad.required_documents, cad.images
-       FROM customer_applications ca
-       JOIN customer_applicant_details cad ON cad.customer_application_id = ca.id
-       WHERE ca.customer_id = $1
-         AND cad.application_type IN ('sasapay_kyc', 'wallet_kyc', 'primary_kyc')
-       ORDER BY 
-         CASE cad.application_type
-           WHEN 'sasapay_kyc' THEN 1
-           WHEN 'wallet_kyc' THEN 2
-           ELSE 3
-         END ASC,
-         ca.created_at DESC,
-         cad.updated_at DESC
-       LIMIT 1`,
-      [payload.customerId],
-    );
+    const readiness = await KycReadinessService.getCustomerReadiness(this.db, payload.customerId);
 
     // --- Debug logging ---
     this.logger.log(`[STEP 1] Customer details: ${JSON.stringify({
@@ -315,8 +298,8 @@ export class WaasOnboardingJobService {
     })}`);
     
     this.logger.log(`[STEP 1] KYC details: ${JSON.stringify({
-      identity_document_type: kycDetails?.identity_document_type,
-      application_type: kycDetails?.application_type,
+      identity_document_type: readiness.identityDocumentType,
+      application_type: readiness.source,
     })}`);
 
     // --- 1c. Call SasaPay WaaS /personal-onboarding/ ---
@@ -324,37 +307,15 @@ export class WaasOnboardingJobService {
       throw new Error(`Customer ${customer.id} has no country code for phone number validation.`);
     }
     
-    if (!kycDetails?.identity_document_type) {
+    if (!readiness.identityDocumentType) {
       throw new Error(`Customer ${customer.id} has no identity_document_type in KYC details.`);
     }
     
-    if (!kycDetails?.identity_document_number) {
+    if (!readiness.identityDocumentNumber) {
       throw new Error(`Customer ${customer.id} has no identity_document_number in KYC details.`);
     }
 
-    if (kycDetails.application_type === 'sasapay_kyc') {
-      const requiredDocuments = Array.isArray(kycDetails.required_documents)
-        ? kycDetails.required_documents
-        : [];
-      const uploadedDocumentTypes = new Set(
-        (Array.isArray(kycDetails.images) ? kycDetails.images : []).map((image) => image.type),
-      );
-      const allDocumentsUploaded = requiredDocuments.length > 0
-        && requiredDocuments.every((documentType) => uploadedDocumentTypes.has(documentType));
-
-      if (
-        this.config.get<boolean>('sasapay.kycEnabled') !== true
-        || kycDetails.sasapay_submission_status !== 'approved_for_psp'
-        || !allDocumentsUploaded
-      ) {
-        this.logger.log(
-          `[STEP 1] SasaPay KYC for customer ${customer.id} is not approved and complete; skipping primary/wallet KYC fallback.`,
-        );
-        return { step: 'completed' };
-      }
-    }
-    
-    if (!isSasaPayAutoOnboardingSupported(kycDetails.identity_document_type)) {
+    if (!readiness.supportedDocumentType) {
       this.logger.warn(`[STEP 1] Customer ${customer.id} has an unsupported identity document type. Manual KYC required.`);
       
       // Mark as requiring manual KYC
@@ -368,11 +329,35 @@ export class WaasOnboardingJobService {
       
       await this.writeAuditLog(customer.id, 'SASAPAY_MANUAL_KYC_REQUIRED', {
         reason: 'Identity document type is not supported by SasaPay automatic onboarding',
-        documentType: kycDetails.identity_document_type,
+        documentType: readiness.identityDocumentType,
         instruction: 'Customer must use a document type supported by SasaPay before uploading.',
       });
       
       return { step: 'completed' };
+    }
+
+    if (
+      readiness.source === 'sasapay_kyc'
+      && (
+        this.config.get<boolean>('sasapay.kycEnabled') !== true
+        || !readiness.canStartOnboarding
+      )
+    ) {
+      this.logger.log(
+        `[STEP 1] SasaPay KYC for customer ${customer.id} is not approved and complete; skipping onboarding.`,
+      );
+      return { step: 'completed' };
+    }
+
+    if (readiness.missingDocuments.length > 0) {
+      this.logger.log(
+        `[STEP 1] Skipping SasaPay onboarding for customer ${customer.id}; required source images are missing: ${readiness.missingDocuments.join(', ')}`,
+      );
+      return { step: 'completed' };
+    }
+
+    if (!readiness.canStartOnboarding) {
+      throw new Error(`Customer ${customer.id} is not ready for SasaPay onboarding: ${readiness.reason}.`);
     }
     
     const customerPhone = normalizePhoneNumber(customer.phone_number, customer.country_code);
@@ -384,8 +369,8 @@ export class WaasOnboardingJobService {
       lastName: customer.last_name,
       countryCode: customerPhone.countryCallingCode,
       mobileNumber: customerPhone.nationalNumber,
-      documentType: mapPostgresToSasaPay(kycDetails.identity_document_type),
-      documentNumber: kycDetails.identity_document_number,
+      documentType: mapPostgresToSasaPay(readiness.identityDocumentType),
+      documentNumber: readiness.identityDocumentNumber,
       email: customer.email,
     });
 
@@ -405,9 +390,9 @@ export class WaasOnboardingJobService {
       firstName: customer.first_name,
       lastName: customer.last_name,
       mobileNumber: customer.phone_number,
-      documentType: mapPostgresToSasaPay(kycDetails.identity_document_type),
-      documentNumber: kycDetails.identity_document_number,
-      kycSource: kycDetails?.application_type || 'unknown',
+      documentType: mapPostgresToSasaPay(readiness.identityDocumentType),
+      documentNumber: readiness.identityDocumentNumber,
+      kycSource: readiness.source || 'unknown',
       status: 'otp_sent',
     });
 
@@ -838,6 +823,7 @@ export class WaasOnboardingJobService {
       `SELECT ca.id AS pg_application_id,
               ca.application_id AS astpp_application_id,
               cad.application_type,
+              cad.identity_document_type,
               cad.doc_front_url,
               cad.doc_back_url,
               cad.passport_photo_url,
@@ -861,35 +847,19 @@ export class WaasOnboardingJobService {
     const walletRow = rowList.find((r: any) => r.application_type === 'wallet_kyc') || null;
     const primaryRow = rowList.find((r: any) => r.application_type === 'primary_kyc') || null;
     const bestRow = walletRow || primaryRow;
-
-    // -- Resolve filenames per image type --
-    const walletImages: any[] = walletRow?.images ?? [];
-
-    // doc_front (identity_document)
-    let frontFilename: string | null =
-      walletRow?.doc_front_url ||
-      walletImages.find((i: any) => i.image_type === 'identity_document')?.filename ||
-      primaryRow?.doc_front_url ||
-      null;
-
-    // doc_back (identity_document_back)
-    let backFilename: string | null =
-      walletRow?.doc_back_url ||
-      walletImages.find((i: any) => i.image_type === 'identity_document_back')?.filename ||
-      primaryRow?.doc_back_url ||
-      null;
-
-    // selfie (passport_photo) — fall back to primary_kyc passport_photo_url if missing in wallet_kyc
-    let selfieFilename: string | null =
-      walletRow?.passport_photo_url ||
-      walletImages.find((i: any) => i.image_type === 'passport_photo')?.filename ||
-      primaryRow?.passport_photo_url ||
-      null;
-
-    if (!frontFilename || !backFilename || !selfieFilename) {
+    const documentType = bestRow?.identity_document_type;
+    const requiredDocuments = KycReadinessService.getRequiredDocuments(documentType);
+    if (!requiredDocuments.length) {
       throw new Error(
-        `Missing required KYC images for customer ${payload.customerId}: ` +
-          `front=${frontFilename}, back=${backFilename}, selfie=${selfieFilename}`,
+        `Unsupported identity document type for KYC image transfer: ${documentType || 'missing'}.`,
+      );
+    }
+
+    const imageSources = KycReadinessService.resolveLegacyImageSources(walletRow, primaryRow);
+    const missingDocuments = requiredDocuments.filter((documentType) => !imageSources[documentType]);
+    if (missingDocuments.length > 0) {
+      throw new Error(
+        `Missing required KYC images for customer ${payload.customerId}: ${missingDocuments.join(', ')}`,
       );
     }
 
@@ -904,36 +874,27 @@ export class WaasOnboardingJobService {
     const localTempDir = path.join(os.tmpdir(), `kyc_${payload.customerId}_${astppApplicationId}`);
     await fsPromises.mkdir(localTempDir, { recursive: true });
 
-    const frontName = this.getSafeImageFilename(frontFilename);
-    const backName = this.getSafeImageFilename(backFilename);
-    const selfieName = this.getSafeImageFilename(selfieFilename);
-    const localFrontPath = path.join(localTempDir, frontName);
-    const localBackPath = path.join(localTempDir, backName);
-    const localSelfiePath = path.join(localTempDir, selfieName);
-
     this.logger.log(`[STEP 2] Staging KYC files in ${localTempDir}`);
-
-    await this.downloadIfMissing(
-      this.buildAstppImageUrl(astppApplicationId, frontName),
-      localFrontPath,
-    );
-    await this.downloadIfMissing(
-      this.buildAstppImageUrl(astppApplicationId, backName),
-      localBackPath,
-    );
-    await this.downloadIfMissing(
-      this.buildAstppImageUrl(astppApplicationId, selfieName),
-      localSelfiePath,
-    );
+    const localImagePaths: Partial<Record<KycImageType, string>> = {};
+    for (const documentType of requiredDocuments) {
+      const sourceFilename = imageSources[documentType];
+      if (!sourceFilename) {
+        throw new Error(`Missing required KYC image ${documentType} for customer ${payload.customerId}.`);
+      }
+      const filename = this.getSafeImageFilename(sourceFilename);
+      const localPath = path.join(localTempDir, filename);
+      await this.downloadIfMissing(this.buildAstppImageUrl(astppApplicationId, filename), localPath);
+      localImagePaths[documentType] = localPath;
+    }
 
     return {
       ...state,
       step: 'upload_kyc',
       images: {
-        front: localFrontPath,
-        back: localBackPath,
-        selfie: localSelfiePath,
-        requiredDocuments: ['document_front', 'document_back', 'selfie'],
+        front: localImagePaths.document_front,
+        back: localImagePaths.document_back,
+        selfie: localImagePaths.selfie,
+        requiredDocuments,
         cleanupDirectory: localTempDir,
       },
     };

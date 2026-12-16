@@ -2,13 +2,19 @@ import { Injectable } from '@nestjs/common';
 import { DatabaseService } from '../../../core/database/database.service';
 import { MessageService } from '../../../core/messages/message.service';
 import { SasaPayKycService } from './sasapay-kyc.service';
-import { isSasaPayAutoOnboardingSupported } from '../../../core/constants';
+import { KycReadinessService } from './kyc-readiness.service';
 
 export type OnboardingNextAction =
   | { type: 'wait_for_update' }
   | { type: 'make_transaction' }
   | {
-    type: 'start_onboarding' | 'verify_otp' | 'upload_kyc_documents' | 'set_pin';
+    type: 'upload_kyc_documents';
+    method: 'POST';
+    endpoint: string;
+    allowedDocuments: string[];
+  }
+  | {
+    type: 'start_onboarding' | 'verify_otp' | 'set_pin';
     method: 'POST';
     endpoint: string;
   };
@@ -37,30 +43,17 @@ export class OnboardingStatusService {
       [customerId]
     );
 
-    // Check if customer has SERVICE_CARD which requires manual KYC
-    const kycDetails = await this.db.queryOne<{
-      identity_document_type: string | null;
-      identity_document_number: string;
-      application_type: string;
-    }>(
-      `SELECT cad.identity_document_type, cad.identity_document_number, cad.application_type
-       FROM customer_applications ca
-       JOIN customer_applicant_details cad ON cad.customer_application_id = ca.id
-       WHERE ca.customer_id = $1
-         AND cad.application_type IN ('wallet_kyc', 'primary_kyc', 'sasapay_kyc')
-       ORDER BY 
-         CASE cad.application_type
-           WHEN 'sasapay_kyc' THEN 1
-           WHEN 'wallet_kyc' THEN 2
-           ELSE 3
-         END ASC
-       LIMIT 1`,
-      [customerId]
-    );
+    const readiness = await KycReadinessService.getCustomerReadiness(this.db, customerId);
     const unsupportedKycRequired =
-      !!kycDetails
-      && !isSasaPayAutoOnboardingSupported(kycDetails.identity_document_type)
+      !!readiness.identityDocumentType
+      && !readiness.supportedDocumentType
       && !wallet;
+    const initialKycImagesMissing =
+      !wallet
+      && (readiness.source === 'wallet_kyc' || readiness.source === 'primary_kyc')
+      && !!readiness.identityDocumentNumber?.trim()
+      && !!readiness.supportedDocumentType
+      && readiness.missingDocuments.length > 0;
 
     const kycSubmission = await this.sasaPayKyc.getCurrentStatus(customerId);
     let applicationStatus = application?.kyc_status || 'not_started';
@@ -80,6 +73,9 @@ export class OnboardingStatusService {
     if (unsupportedKycRequired) {
       applicationStatus = 'requires_kyc_upload';
     }
+    if (initialKycImagesMissing) {
+      applicationStatus = 'requires_kyc_upload';
+    }
     if (kycUnderReview) {
       applicationStatus = 'processing';
     }
@@ -88,11 +84,14 @@ export class OnboardingStatusService {
       applicationStatus === 'manual_kyc_required'
       || applicationStatus === 'requires_kyc_upload'
       || unsupportedKycRequired
+      || initialKycImagesMissing
       || application?.sasapay_account_status === 'AWAITING_KYC_UPLOAD';
     const requiredDocuments: string[] = kycSubmission?.requiredDocuments?.length
       ? kycSubmission.requiredDocuments
       : shouldUseDefaultRequirements
-        ? ['document_front', 'document_back', 'selfie']
+        ? readiness.requiredDocuments.length
+          ? readiness.requiredDocuments
+          : ['document_front', 'document_back', 'selfie']
         : [];
     if (
       application?.sasapay_account_status === 'AWAITING_KYC_UPLOAD'
@@ -130,6 +129,7 @@ export class OnboardingStatusService {
         type: 'upload_kyc_documents',
         method: 'POST',
         endpoint: '/api/v2/customers/kyc/submissions/images',
+        allowedDocuments: readiness.allowedDocuments,
       };
     } else if (
       application?.sasapay_account_number
@@ -140,6 +140,7 @@ export class OnboardingStatusService {
         type: 'upload_kyc_documents',
         method: 'POST',
         endpoint: '/api/v2/customers/kyc/submissions/images',
+        allowedDocuments: readiness.allowedDocuments,
       };
     } else if (
       !wallet
