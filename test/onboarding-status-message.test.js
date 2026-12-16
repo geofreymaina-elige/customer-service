@@ -19,10 +19,10 @@ function createWalletService({
 }) {
   const database = {
     queryOne: async (sql) => {
+      if (sql.includes('AS kyc_source')) return null;
       if (sql.includes('FROM customer_wallets')) {
         return walletStatus ? { uuid: 'wallet-id', status: walletStatus } : null;
       }
-      if (sql.includes('AS kyc_source')) return null;
       if (sql.includes('SELECT cad.identity_document_type')) return null;
       if (sql.includes('FROM customer_applications')) {
         return applicationStatus
@@ -57,16 +57,22 @@ function createNextActionWalletService({
 }) {
   const database = {
     queryOne: async (sql) => {
-      if (sql.includes('FROM customer_wallets')) return wallet;
       if (sql.includes('AS kyc_source')) {
-        return kycDetails
-          ? {
-            ...kycDetails,
-            kyc_source: kycDetails.application_type,
-            configured_document_types: configuredDocumentTypes,
-          }
-          : null;
+        if (!kycDetails) return null;
+        const walletDocumentType = kycDetails.wallet_identity_document_type
+          || (kycDetails.application_type === 'wallet_kyc' ? kycDetails.identity_document_type : null);
+        const primaryDocumentType = kycDetails.primary_identity_document_type
+          || (kycDetails.application_type === 'primary_kyc' ? kycDetails.identity_document_type : null);
+        return {
+          ...kycDetails,
+          kyc_source: kycDetails.application_type,
+          configured_document_types: configuredDocumentTypes,
+          initial_onboarding_identity_document_type: wallet
+            ? walletDocumentType || primaryDocumentType
+            : primaryDocumentType,
+        };
       }
+      if (sql.includes('FROM customer_wallets')) return wallet;
       if (sql.includes('SELECT cad.identity_document_type')) return kycDetails;
       if (sql.includes('FROM customer_applications')) return application;
       if (sql.includes('FROM customer_pins')) return pinSet ? { id: 1 } : null;
@@ -264,10 +270,10 @@ test('onboarding next actions use the app workflow actions without returning nul
       expected: 'upload_kyc_documents',
       expectedApplicationStatus: 'requires_kyc_upload',
       expectedRequiredDocuments: ['document_front', 'document_back', 'selfie'],
-      expectedAllowedDocuments: ['national_id', 'passport', 'alien_id'],
+      expectedAllowedDocuments: ['national_id'],
     },
     {
-      name: 'offers alternative document types for a rejected wallet KYC replacement',
+      name: 'restricts a rejected wallet KYC replacement to the wallet identity type',
       input: {
         application: {
           kyc_status: 'rejected',
@@ -280,17 +286,18 @@ test('onboarding next actions use the app workflow actions without returning nul
           application_type: 'sasapay_kyc',
           identity_document_type: 'PASSPORT',
           identity_document_number: '24560529',
+          wallet_identity_document_type: 'PASSPORT',
           sasapay_submission_status: 'awaiting_documents',
           sasapay_images: [],
         },
       },
       expected: 'upload_kyc_documents',
       expectedApplicationStatus: 'requires_kyc_upload',
-      expectedAllowedDocuments: ['national_id', 'passport', 'alien_id'],
-      expectedRequiredDocuments: ['document_front', 'document_back', 'selfie'],
+      expectedAllowedDocuments: ['passport'],
+      expectedRequiredDocuments: ['document_front', 'selfie'],
     },
     {
-      name: 'limits allowed document types to the current type after a partial upload',
+      name: 'keeps the initial onboarding type allowed after a partial SasaPay upload',
       input: {
         application: {
           kyc_status: 'requires_kyc_upload',
@@ -301,8 +308,9 @@ test('onboarding next actions use the app workflow actions without returning nul
         requiredDocuments: ['selfie'],
         kycDetails: {
           application_type: 'sasapay_kyc',
-          identity_document_type: 'PASSPORT',
+          identity_document_type: 'NATIONAL_ID',
           identity_document_number: '24560529',
+          wallet_identity_document_type: 'PASSPORT',
           sasapay_submission_status: 'awaiting_documents',
           sasapay_images: [{ type: 'document_front' }],
         },
@@ -324,8 +332,9 @@ test('onboarding next actions use the app workflow actions without returning nul
         configuredDocumentTypes: ['national_id'],
         kycDetails: {
           application_type: 'sasapay_kyc',
-          identity_document_type: 'PASSPORT',
+          identity_document_type: 'NATIONAL_ID',
           identity_document_number: '24560529',
+          wallet_identity_document_type: 'NATIONAL_ID',
           sasapay_submission_status: 'awaiting_documents',
           sasapay_required_documents: ['document_front', 'selfie'],
           sasapay_images: [],
@@ -585,15 +594,29 @@ function createOnboardingService({
       },
     }),
     queryOne: async (sql) => {
-      if (sql.includes('FROM customer_wallets')) return hasWallet ? { id: 55 } : null;
       if (sql.includes('AS kyc_source')) {
         const useDefault = (key, fallback) =>
           Object.prototype.hasOwnProperty.call(onboardingKyc, key)
             ? onboardingKyc[key]
             : fallback;
+        const walletDocumentType = useDefault(
+          'wallet_identity_document_type',
+          onboardingKyc.application_type === 'wallet_kyc'
+            ? onboardingKyc.identity_document_type
+            : null,
+        );
+        const primaryDocumentType = useDefault(
+          'primary_identity_document_type',
+          onboardingKyc.application_type === 'primary_kyc'
+            ? onboardingKyc.identity_document_type
+            : null,
+        );
         return {
           ...onboardingKyc,
           kyc_source: onboardingKyc.application_type,
+          initial_onboarding_identity_document_type: hasWallet
+            ? walletDocumentType || primaryDocumentType
+            : primaryDocumentType,
           sasapay_submission_status: onboardingKyc.sasapay_submission_status,
           sasapay_required_documents: onboardingKyc.required_documents,
           sasapay_images: onboardingKyc.images,
@@ -624,6 +647,7 @@ function createOnboardingService({
           ),
         };
       }
+      if (sql.includes('FROM customer_wallets')) return hasWallet ? { id: 55 } : null;
       if (sql.includes('FROM customer_applications ca') && sql.includes('customer_applicant_details cad')) {
         return onboardingKyc;
       }

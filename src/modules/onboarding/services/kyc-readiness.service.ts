@@ -27,6 +27,7 @@ type KycRecord = {
   sasapay_required_documents?: string[] | null;
   sasapay_images?: Array<{ type?: string }> | null;
   configured_document_types?: string[] | null;
+  initial_onboarding_identity_document_type?: string | null;
   wallet_doc_front?: string | null;
   wallet_doc_back?: string | null;
   wallet_selfie?: string | null;
@@ -89,6 +90,15 @@ export class KycReadinessService {
            wallet.identity_document_number,
            primary_kyc.identity_document_number
          ) AS identity_document_number,
+         CASE
+           WHEN EXISTS (
+             SELECT 1
+             FROM customer_wallets customer_wallet
+             WHERE customer_wallet.customer_id = ca.customer_id
+           )
+           THEN COALESCE(wallet.identity_document_type, primary_kyc.identity_document_type)
+           ELSE primary_kyc.identity_document_type
+         END AS initial_onboarding_identity_document_type,
          sasapay.sasapay_submission_status,
          sasapay.required_documents AS sasapay_required_documents,
          sasapay.images AS sasapay_images,
@@ -231,16 +241,15 @@ export class KycReadinessService {
     const configuredDocuments = record
       ? record.configured_document_types || []
       : [...SASAPAY_DOCUMENT_TYPES];
-    const allowedDocuments = this.getAllowedDocuments(
-      configuredDocuments,
-      source === 'sasapay_kyc'
-        ? {
-          status: record?.sasapay_submission_status,
-          documentType: identityDocumentType,
-          images: record?.sasapay_images,
-        }
-        : null,
+    const configuredAllowedDocuments = this.getAllowedDocuments(configuredDocuments);
+    const preferredDocumentType = this.getSupportedDocumentType(
+      record?.initial_onboarding_identity_document_type,
     );
+    const allowedDocuments = preferredDocumentType
+      ? configuredAllowedDocuments.filter((documentType) => documentType === preferredDocumentType)
+      : record
+        ? []
+        : configuredAllowedDocuments;
 
     let reason: CustomerKycReadiness['reason'] = 'ready';
     if (!source || !identityDocumentType) {

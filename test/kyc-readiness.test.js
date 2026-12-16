@@ -44,6 +44,81 @@ test('passport onboarding is ready with front and selfie and does not require a 
   assert.deepEqual(readiness.missingDocuments, []);
 });
 
+test('wallet customers use the KYC type used for initial SasaPay onboarding', async () => {
+  const service = {
+    queryOne: async () => ({
+      kyc_source: 'sasapay_kyc',
+      identity_document_type: 'NATIONAL_ID',
+      identity_document_number: '24560529',
+      initial_onboarding_identity_document_type: 'PASSPORT',
+      sasapay_submission_status: 'awaiting_documents',
+      sasapay_required_documents: ['document_front', 'document_back', 'selfie'],
+      sasapay_images: [{ type: 'document_front' }],
+      configured_document_types: ['national_id', 'passport', 'alien_id'],
+    }),
+  };
+
+  const readiness = await KycReadinessService.getCustomerReadiness(service, 836);
+
+  assert.deepEqual(readiness.allowedDocuments, ['passport']);
+});
+
+test('customers without a wallet use primary KYC even when SasaPay KYC differs', async () => {
+  const service = {
+    queryOne: async () => ({
+      kyc_source: 'sasapay_kyc',
+      identity_document_type: 'PASSPORT',
+      identity_document_number: 'P123456',
+      initial_onboarding_identity_document_type: 'NATIONAL_ID',
+      sasapay_submission_status: 'awaiting_documents',
+      sasapay_images: [],
+      configured_document_types: ['national_id', 'passport', 'alien_id'],
+    }),
+  };
+
+  const readiness = await KycReadinessService.getCustomerReadiness(service, 7);
+
+  assert.deepEqual(readiness.allowedDocuments, ['national_id']);
+});
+
+test('uses primary KYC type when wallet KYC type is absent', async () => {
+  const service = {
+    queryOne: async () => ({
+      kyc_source: 'primary_kyc',
+      identity_document_type: 'NATIONAL_ID',
+      identity_document_number: '24560529',
+      initial_onboarding_identity_document_type: 'NATIONAL_ID',
+      configured_document_types: ['national_id', 'passport', 'alien_id'],
+      primary_doc_front: 'front.jpg',
+      primary_doc_back: 'back.jpg',
+      primary_selfie: 'selfie.jpg',
+    }),
+  };
+
+  const readiness = await KycReadinessService.getCustomerReadiness(service, 836);
+
+  assert.deepEqual(readiness.allowedDocuments, ['national_id']);
+});
+
+test('customers without wallet KYC are restricted to their primary KYC type', async () => {
+  const service = {
+    queryOne: async () => ({
+      kyc_source: 'primary_kyc',
+      identity_document_type: 'NATIONAL_ID',
+      identity_document_number: '24560529',
+      initial_onboarding_identity_document_type: 'NATIONAL_ID',
+      configured_document_types: ['national_id', 'passport', 'alien_id'],
+      primary_doc_front: 'front.jpg',
+      primary_doc_back: 'back.jpg',
+      primary_selfie: 'selfie.jpg',
+    }),
+  };
+
+  const readiness = await KycReadinessService.getCustomerReadiness(service, 7);
+
+  assert.deepEqual(readiness.allowedDocuments, ['national_id']);
+});
+
 test('legacy image resolution keeps wallet priority and falls back to primary selfie', () => {
   const images = KycReadinessService.resolveLegacyImageSources(
     {
