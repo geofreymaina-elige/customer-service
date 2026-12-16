@@ -798,6 +798,56 @@ test('customer upload bootstrap does not reopen an existing non-uploadable submi
   );
 });
 
+test('rejects image uploads when the parent KYC application is processing', async () => {
+  const queries = [];
+  const service = Object.create(SasaPayKycService.prototype);
+  service.config = { get: () => true };
+  service.db = {
+    transaction: async (callback) => callback({
+      query: async (sql) => {
+        queries.push(sql);
+        if (sql.includes('SELECT id, kyc_status, sasapay_account_status')) {
+          return {
+            rows: [{
+              id: 21,
+              kyc_status: 'processing',
+              sasapay_account_status: null,
+            }],
+          };
+        }
+        throw new Error(`Unexpected SQL: ${sql}`);
+      },
+    }),
+    queryOne: async (sql) => {
+      if (sql.includes('FROM document_policies')) {
+        return { id: 5, version: 1, required_documents: ['document_front', 'document_back', 'selfie'] };
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+  };
+  service.getCustomerApplicationAndDocument = async () => ({
+    id: 21,
+    identity_document_type: 'NATIONAL_ID',
+  });
+
+  await assert.rejects(
+    service.ensureSystemCase(
+      8,
+      'Customer initiated SasaPay KYC document upload.',
+      true,
+      true,
+      'national_id',
+    ),
+    (error) => {
+      const response = error.response || error.getResponse?.();
+      assert.equal(response.code, 'KYC_APPLICATION_PROCESSING');
+      assert.match(response.message, /already being processed/);
+      return true;
+    },
+  );
+  assert.equal(queries.some((sql) => sql.includes('SELECT id, sasapay_submission_status, identity_document_type, images')), false);
+});
+
 test('selected passport type updates an awaiting submission without overwriting its document number', async () => {
   const updates = [];
   const loggedEvents = [];
@@ -1279,7 +1329,11 @@ test('SERVICE_CARD onboarding marks manual KYC and completes instead of retrying
     applicationId: null,
   });
 
-  assert.deepEqual(result, { step: 'completed' });
+  assert.deepEqual(result, {
+    step: 'completed',
+    outcome: 'skipped',
+    outcomeReason: 'unsupported_document_type',
+  });
   assert.equal(systemCaseCalls, 0);
   const manualKycUpdate = queries.find(({ sql }) => sql.includes("kyc_status = 'manual_kyc_required'"));
   assert.ok(manualKycUpdate);
@@ -1332,7 +1386,11 @@ test('WaaS onboarding does not fall back to primary KYC while SasaPay KYC is und
     applicationId: null,
   });
 
-  assert.deepEqual(result, { step: 'completed' });
+  assert.deepEqual(result, {
+    step: 'completed',
+    outcome: 'skipped',
+    outcomeReason: 'sasapay_submission_not_approved',
+  });
   assert.equal(initiationCalls, 0);
 });
 
@@ -1380,7 +1438,11 @@ test('WaaS onboarding skips SasaPay when a required primary KYC image is missing
     applicationId: null,
   });
 
-  assert.deepEqual(result, { step: 'completed' });
+  assert.deepEqual(result, {
+    step: 'completed',
+    outcome: 'skipped',
+    outcomeReason: 'missing_source_images',
+  });
   assert.equal(initiationCalls, 0);
 });
 

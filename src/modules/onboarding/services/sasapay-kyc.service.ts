@@ -283,10 +283,19 @@ export class SasaPayKycService {
               sasapay.id AS detail_id,
               sasapay.sasapay_submission_status AS status,
               sasapay.required_documents,
-              sasapay.sasapay_psp_reason AS psp_reason,
+              CASE
+                WHEN sasapay.sasapay_submission_status IN ('psp_upload_failed', 'psp_rejected')
+                  THEN sasapay.sasapay_psp_reason
+                ELSE NULL
+              END AS psp_reason,
               sasapay.sasapay_submitted_at AS customer_submitted_at,
               sasapay.reviewed_at AS internal_reviewed_at,
-              sasapay.sasapay_submitted_at AS psp_submitted_at,
+              (
+                SELECT MIN(log.event_timestamp)
+                FROM sasapay_kyc_submission_log log
+                WHERE log.customer_applicant_detail_id = sasapay.id
+                  AND log.event_type = 'psp_upload_succeeded'
+              ) AS psp_submitted_at,
               sasapay.sasapay_result_at AS psp_result_at,
               sasapay.policy_version,
               sasapay.images,
@@ -380,6 +389,13 @@ export class SasaPayKycService {
             code: 'KYC_ALREADY_APPROVED',
             message: this.describeSubmissionState(customerId, null, 'approved'),
             errors: ['No new KYC document images can be submitted after approval.'],
+          });
+        }
+        if (lockedApp.kyc_status === 'processing') {
+          throw new ConflictException({
+            code: 'KYC_APPLICATION_PROCESSING',
+            message: 'Your KYC application is already being processed. New document images cannot be submitted.',
+            errors: ['Wait for the current KYC review to finish before submitting more images.'],
           });
         }
 
@@ -1333,6 +1349,10 @@ export class SasaPayKycService {
         `UPDATE customer_applicant_details
          SET sasapay_submission_status = 'submitted_for_review', 
              sasapay_submitted_at = NOW(), 
+             sasapay_psp_status = NULL,
+             sasapay_psp_reason = NULL,
+             sasapay_result_at = NULL,
+             sasapay_callback_payload = NULL,
              review_status = 'pending',
              review_decision = NULL,
              reviewed_by = NULL,
