@@ -30,6 +30,8 @@ export interface OnboardingJobPayload {
 
 interface OnboardingJobState {
   step: 'sasapay_init' | 'awaiting_otp' | 'fetch_images' | 'upload_kyc' | 'completed';
+  outcome?: 'submitted' | 'skipped';
+  outcomeReason?: string;
   sasapay_request_id?: string;
   sasapay_account_number?: string;
   sasapay_account_status?: string;
@@ -275,7 +277,9 @@ export class WaasOnboardingJobService {
    * - Persists the returned requestId in customer_applications (wallet_kyc row).
    */
   async step1_InitiateSasaPayWaaS(payload: OnboardingJobPayload): Promise<OnboardingJobState> {
-    this.logger.log(`[STEP 1] Initiating SasaPay WaaS for customer ${payload.customerId}`);
+    this.logger.log(
+      `[STEP 1] Stage=customer_lookup_started customerId=${payload.customerId} astppId=${payload.astppId}`,
+    );
 
     // --- 1a. Ensure customer exists in PostgreSQL ---
     let customer = await this.db.queryOne(
@@ -288,35 +292,38 @@ export class WaasOnboardingJobService {
       this.logger.warn(`[STEP 1] Customer ${payload.customerId} not in PG — fetching from ASTPP MySQL`);
       customer = await this.fetchFromMysqlAndUpsert(payload.astppId);
     }
+    this.logger.log(`[STEP 1] Stage=customer_loaded customerId=${customer.id} astppId=${customer.astpp_id}`);
 
     const readiness = await KycReadinessService.getCustomerReadiness(this.db, payload.customerId);
 
-    // --- Debug logging ---
-    this.logger.log(`[STEP 1] Customer details: ${JSON.stringify({
-      id: customer.id,
-      astpp_id: customer.astpp_id,
-    })}`);
-    
-    this.logger.log(`[STEP 1] KYC details: ${JSON.stringify({
-      identity_document_type: readiness.identityDocumentType,
-      application_type: readiness.source,
-    })}`);
+    this.logger.log(
+      `[STEP 1] Readiness for customer ${customer.id}: source=${readiness.source || 'none'}, ` +
+      `documentType=${readiness.identityDocumentType || 'missing'}, reason=${readiness.reason}, ` +
+      `missingImages=${readiness.missingDocuments.join(',') || 'none'}`,
+    );
 
     // --- 1c. Call SasaPay WaaS /personal-onboarding/ ---
     if (!customer.country_code) {
+      this.logger.error(`[STEP 1] Stage=validation_failed customerId=${customer.id} reason=missing_country_code`);
       throw new Error(`Customer ${customer.id} has no country code for phone number validation.`);
     }
     
     if (!readiness.identityDocumentType) {
+      this.logger.error(`[STEP 1] Stage=validation_failed customerId=${customer.id} reason=missing_identity_document_type`);
       throw new Error(`Customer ${customer.id} has no identity_document_type in KYC details.`);
     }
     
     if (!readiness.identityDocumentNumber) {
+      this.logger.error(
+        `[STEP 1] Stage=validation_failed customerId=${customer.id} reason=missing_identity_document_number source=${readiness.source || 'none'}`,
+      );
       throw new Error(`Customer ${customer.id} has no identity_document_number in KYC details.`);
     }
 
     if (!readiness.supportedDocumentType) {
-      this.logger.warn(`[STEP 1] Customer ${customer.id} has an unsupported identity document type. Manual KYC required.`);
+      this.logger.warn(
+        `[STEP 1] Stage=onboarding_skipped customerId=${customer.id} reason=unsupported_document_type; manual KYC required.`,
+      );
       
       // Mark as requiring manual KYC
       await this.db.query(
@@ -333,7 +340,7 @@ export class WaasOnboardingJobService {
         instruction: 'Customer must use a document type supported by SasaPay before uploading.',
       });
       
-      return { step: 'completed' };
+      return { step: 'completed', outcome: 'skipped', outcomeReason: 'unsupported_document_type' };
     }
 
     if (
@@ -344,16 +351,24 @@ export class WaasOnboardingJobService {
       )
     ) {
       this.logger.log(
-        `[STEP 1] SasaPay KYC for customer ${customer.id} is not approved and complete; skipping onboarding.`,
+        `[STEP 1] Stage=onboarding_skipped customerId=${customer.id} reason=${
+          this.config.get<boolean>('sasapay.kycEnabled') !== true ? 'sasapay_kyc_disabled' : readiness.reason
+        } source=sasapay_kyc`,
       );
-      return { step: 'completed' };
+      return {
+        step: 'completed',
+        outcome: 'skipped',
+        outcomeReason: this.config.get<boolean>('sasapay.kycEnabled') !== true
+          ? 'sasapay_kyc_disabled'
+          : readiness.reason,
+      };
     }
 
     if (readiness.missingDocuments.length > 0) {
       this.logger.log(
-        `[STEP 1] Skipping SasaPay onboarding for customer ${customer.id}; required source images are missing: ${readiness.missingDocuments.join(', ')}`,
+        `[STEP 1] Stage=onboarding_skipped customerId=${customer.id} reason=missing_source_images documents=${readiness.missingDocuments.join(',')}`,
       );
-      return { step: 'completed' };
+      return { step: 'completed', outcome: 'skipped', outcomeReason: 'missing_source_images' };
     }
 
     if (!readiness.canStartOnboarding) {
@@ -362,6 +377,9 @@ export class WaasOnboardingJobService {
     
     const customerPhone = normalizePhoneNumber(customer.phone_number, customer.country_code);
 
+    this.logger.log(
+      `[STEP 1] Calling SasaPay personal onboarding for customer ${customer.id}: source=${readiness.source}, documentType=${readiness.supportedDocumentType}.`,
+    );
     const result = await this.sasapayWaas.initiatePersonalOnboardingAuto({
       customerId: customer.id,
       firstName: customer.first_name,
@@ -373,6 +391,7 @@ export class WaasOnboardingJobService {
       documentNumber: readiness.identityDocumentNumber,
       email: customer.email,
     });
+    this.logger.log(`[STEP 1] Stage=sasapay_response_received customerId=${customer.id}`);
 
     // --- 1d. Persist requestId into customer_applications ---
     await this.db.query(
@@ -384,6 +403,7 @@ export class WaasOnboardingJobService {
        WHERE customer_id = $2`,
       [result.requestId, customer.id],
     );
+    this.logger.log(`[STEP 1] Stage=request_id_persisted customerId=${customer.id}`);
 
     await this.writeAuditLog(customer.id, 'SASAPAY_PERSONAL_ONBOARDING_INITIATED', {
       requestId: result.requestId,
@@ -400,6 +420,7 @@ export class WaasOnboardingJobService {
 
     return {
       step: 'awaiting_otp',
+      outcome: 'submitted',
       sasapay_request_id: result.requestId,
     };
   }

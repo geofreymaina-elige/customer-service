@@ -57,6 +57,13 @@ export class JobsWorker implements OnModuleInit, OnModuleDestroy {
 
   private async processJob(job: any) {
     try {
+      if (job.job_type === 'sasapay_waas_onboarding') {
+        const payload = job.payload as OnboardingJobPayload;
+        this.logger.log(
+          `[WAAS JOB] Starting onboarding job ${job.uuid} (id=${job.id}, attempt=${job.attempts}/${job.max_attempts}, customerId=${payload.customerId}, astppId=${payload.astppId})`,
+        );
+      }
+
       switch (job.job_type) {
         // -----------------------------------------------------------------------
         // SasaPay WaaS: Step 1 — Initiate onboarding (sends OTP)
@@ -64,9 +71,13 @@ export class JobsWorker implements OnModuleInit, OnModuleDestroy {
         case 'sasapay_waas_onboarding': {
           const payload = job.payload as OnboardingJobPayload;
           this.logger.log(`[WAAS JOB] Step 1 — initiating WaaS for customer ${payload.customerId}`);
-          await this.waasOnboardingJob.step1_InitiateSasaPayWaaS(payload);
+          const outcome = await this.waasOnboardingJob.step1_InitiateSasaPayWaaS(payload);
           await this.jobService.markCompleted(job.id);
-          this.logger.log(`[JOBS WORKER] Completed job ${job.job_type} (${job.uuid})`);
+          this.logger.log(
+            `[JOBS WORKER] Completed job ${job.job_type} (${job.uuid}): ` +
+            `stage=${outcome.step}, outcome=${outcome.outcome || 'completed'}, ` +
+            `reason=${outcome.outcomeReason || 'none'}, requestId=${outcome.sasapay_request_id || 'none'}`,
+          );
           break;
         }
 
