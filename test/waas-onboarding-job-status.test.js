@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { WaasOnboardingJobService } = require('../dist/src/modules/onboarding/services/waas-onboarding-job.service.js');
 
-function createService() {
+function createService(accountStatus = 'AWAITING_APPROVAL') {
   const queries = [];
   const customerDetailsLookups = [];
   const kycAuditEvents = [];
@@ -28,7 +28,7 @@ function createService() {
       customerDetailsLookups.push(args);
       return {
         status: true,
-        data: { profile: { account_status: 'AWAITING_APPROVAL' } },
+        data: { profile: { account_status: accountStatus } },
       };
     },
   };
@@ -76,6 +76,10 @@ test('legacy KYC upload moves the SasaPay account to awaiting approval', async (
   assert.deepEqual(customerDetailsLookups, [['2130019', '254']]);
   const kycStatusUpdate = queries.find(({ sql }) => sql.includes('kyc_status = CASE'));
   assert.ok(kycStatusUpdate);
+  assert.match(kycStatusUpdate.sql, /WHEN 'ACTIVE' THEN 'approved'/);
+  assert.match(kycStatusUpdate.sql, /WHEN 'AWAITING_KYC_UPLOAD' THEN 'requires_kyc_upload'/);
+  assert.match(kycStatusUpdate.sql, /WHEN 'AWAITING_APPROVAL' THEN 'pending'/);
+  assert.equal(queries.filter(({ sql }) => sql.includes('UPDATE customer_applications')).length, 1);
   const completionAudit = auditLogs.find(([, eventType]) =>
     eventType === 'SASAPAY_KYC_UPLOAD_COMPLETED',
   );
@@ -96,6 +100,22 @@ test('legacy KYC upload moves the SasaPay account to awaiting approval', async (
   ]);
 });
 
+test('legacy KYC upload flags the application when SasaPay still requires KYC documents', async () => {
+  const { queries, service } = createService('AWAITING_KYC_UPLOAD');
+
+  await service.step3_UploadKycToSasaPay(
+    { customerId: 916 },
+    makeState(undefined),
+  );
+
+  const applicationUpdate = queries.find(({ sql }) =>
+    sql.includes('UPDATE customer_applications') && sql.includes('kyc_status = CASE'),
+  );
+  assert.ok(applicationUpdate);
+  assert.match(applicationUpdate.sql, /WHEN 'AWAITING_KYC_UPLOAD' THEN 'requires_kyc_upload'/);
+  assert.deepEqual(applicationUpdate.params, ['AWAITING_KYC_UPLOAD', 916, '2130019']);
+});
+
 test('submission KYC upload moves the parent SasaPay account to awaiting approval', async () => {
   const { queries, customerDetailsLookups, kycAuditEvents, service } = createService();
 
@@ -108,6 +128,7 @@ test('submission KYC upload moves the parent SasaPay account to awaiting approva
     sql.includes('UPDATE customer_applications') && sql.includes('sasapay_account_status = $1'),
   );
   assert.ok(accountUpdate);
+  assert.match(accountUpdate.sql, /kyc_status = CASE \$1/);
   assert.deepEqual(accountUpdate.params, ['AWAITING_APPROVAL', 916, '2130019']);
   assert.deepEqual(customerDetailsLookups, [['2130019', '254']]);
   assert.deepEqual(kycAuditEvents.map(([, eventType]) => eventType), [

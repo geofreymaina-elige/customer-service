@@ -1058,6 +1058,12 @@ export class WaasOnboardingJobService {
       await this.db.query(
         `UPDATE customer_applications
          SET sasapay_account_status = $1,
+             kyc_status = CASE $1
+               WHEN 'ACTIVE' THEN 'approved'
+               WHEN 'AWAITING_KYC_UPLOAD' THEN 'requires_kyc_upload'
+               WHEN 'AWAITING_APPROVAL' THEN 'pending'
+               ELSE kyc_status
+             END,
              updated_at = NOW()
          WHERE customer_id = $2
            AND sasapay_account_number = $3`,
@@ -1155,17 +1161,6 @@ export class WaasOnboardingJobService {
     await this.db.query(
       `UPDATE customer_wallets
        SET status = 'active', is_locked = FALSE, lock_reason = NULL, locked_by = NULL, updated_at = NOW()
-       WHERE customer_id = $1`,
-      [payload.customerId],
-    );
-
-    await this.db.query(
-      `UPDATE customer_applications
-       SET kyc_status = CASE
-             WHEN sasapay_account_status = 'REJECTED' THEN kyc_status
-             ELSE 'approved'
-           END,
-           updated_at = NOW()
        WHERE customer_id = $1`,
       [payload.customerId],
     );
