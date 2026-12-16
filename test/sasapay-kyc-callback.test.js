@@ -58,7 +58,11 @@ test('duplicate KYC image upload returns the standard success data shape', async
   service.ensureEnabled = () => {};
   service.maxUploadBytes = 20 * 1024 * 1024;
   service.detectMimeType = () => 'image/jpeg';
-  service.ensureSystemCase = async () => 'submission-1';
+  let ensureSystemCaseCalls = 0;
+  service.ensureSystemCase = async () => {
+    ensureSystemCaseCalls += 1;
+    return 'submission-1';
+  };
   service.sasaPayLogger = { logIncomingImageUpload: () => {} };
   service.db = {
     queryOne: async (sql) => {
@@ -67,6 +71,8 @@ test('duplicate KYC image upload returns the standard success data shape', async
       }
       if (sql.includes('FROM customer_applicant_details')) {
         return {
+          kyc_status: 'pending',
+          sasapay_submission_status: 'submitted_for_review',
           id: 'submission-1',
           customer_application_id: 21,
           images: [{ type: 'document_front' }],
@@ -91,6 +97,57 @@ test('duplicate KYC image upload returns the standard success data shape', async
   assert.deepEqual(result.errors, []);
   assert.equal('uploadedDocuments' in result, false);
   assert.equal('submission' in result, false);
+  assert.equal(ensureSystemCaseCalls, 0);
+});
+
+test('customer upload preparation does not reopen a submission already in review', async () => {
+  const service = Object.create(SasaPayKycService.prototype);
+  const updates = [];
+  service.config = { get: () => true };
+  service.getCustomerApplicationAndDocument = async () => ({
+    id: 21,
+    customer_id: 8,
+    astpp_id: 836,
+    identity_document_type: 'NATIONAL_ID',
+  });
+  service.db = {
+    queryOne: async () => ({
+      id: 5,
+      version: 1,
+      required_documents: ['document_front', 'selfie'],
+    }),
+    transaction: async (callback) => callback({
+      query: async (sql) => {
+        if (sql.includes('FROM customer_applications')) {
+          return { rows: [{ id: 21, kyc_status: 'pending' }] };
+        }
+        if (sql.includes('FROM customer_applicant_details')) {
+          return {
+            rows: [{
+              id: 34,
+              sasapay_submission_status: 'submitted_for_review',
+              identity_document_type: 'NATIONAL_ID',
+              images: [{ type: 'document_front' }, { type: 'selfie' }],
+            }],
+          };
+        }
+        updates.push(sql);
+        return { rows: [] };
+      },
+    }),
+  };
+
+  await assert.rejects(
+    service.ensureSystemCase(
+      8,
+      'Customer initiated SasaPay KYC document upload.',
+      true,
+      true,
+      'national_id',
+    ),
+    /already submitted for review/,
+  );
+  assert.deepEqual(updates, []);
 });
 
 test('KYC controller returns 201 for an already-uploaded image', async () => {
@@ -357,6 +414,9 @@ test('customer image upload creates a missing SasaPay KYC submission from the ac
       }
       if (sql.includes('FROM document_policies')) {
         return { id: 5, version: 1, required_documents: ['document_front', 'document_back'] };
+      }
+      if (sql.includes('SELECT ca.kyc_status, cad.sasapay_submission_status')) {
+        return null;
       }
       if (sql.includes('SELECT id, sasapay_submission_status, identity_document_type, images')) {
         return null;

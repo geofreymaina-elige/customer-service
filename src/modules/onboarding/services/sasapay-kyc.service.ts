@@ -390,7 +390,6 @@ export class SasaPayKycService {
         if (existingSubmission) {
           const status = existingSubmission.sasapay_submission_status;
           if (status !== 'awaiting_documents'
-            && status !== 'submitted_for_review'
             && status !== 'psp_rejected'
             && status !== 'rejected'
             && status !== 'awaiting_requirements'
@@ -419,9 +418,11 @@ export class SasaPayKycService {
 
           const typeChanged = existingSubmission.identity_document_type?.toUpperCase()
             !== submissionIdentityDocumentType;
-          const resetForReplacement =
-            (status !== 'awaiting_documents' && status !== 'submitted_for_review')
-            || typeChanged;
+          if (customerUploadFlow && status === 'awaiting_documents' && !typeChanged) {
+            return existingSubmission.id;
+          }
+
+          const resetForReplacement = status !== 'awaiting_documents' || typeChanged;
           const updatedSubmission = await client.query(
             `UPDATE customer_applicant_details
              SET identity_document_type = $1,
@@ -986,6 +987,33 @@ export class SasaPayKycService {
       if (!uploadMimeTypes.has(file.mimetype) || this.detectMimeType(file.buffer) !== file.mimetype) {
         throw new BadRequestException(`Unsupported or invalid image type for ${file.fieldname}.`);
       }
+    }
+
+    const existingSubmission = await this.db.queryOne(
+      `SELECT ca.kyc_status, cad.sasapay_submission_status, cad.images
+       FROM customer_applicant_details cad
+       JOIN customer_applications ca ON ca.id = cad.customer_application_id
+       WHERE ca.customer_id = $1
+         AND cad.application_type = 'sasapay_kyc'
+       LIMIT 1`,
+      [customerId],
+    );
+    const existingImageTypes = new Set(
+      (Array.isArray(existingSubmission?.images) ? existingSubmission.images : [])
+        .map((image) => image.type),
+    );
+    const activeUploadStatuses = ['awaiting_documents', 'submitted_for_review'];
+    if (
+      existingSubmission
+      && existingSubmission.kyc_status !== 'approved'
+      && activeUploadStatuses.includes(existingSubmission.sasapay_submission_status)
+      && files.some((file) => existingImageTypes.has(file.fieldname))
+    ) {
+      return {
+        code: 'KYC_IMAGE_ALREADY_UPLOADED',
+        message: 'This image has already been uploaded.',
+        errors: [],
+      };
     }
 
     const submissionId = await this.ensureSystemCase(
