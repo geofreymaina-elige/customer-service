@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -947,6 +948,19 @@ export class SasaPayKycService {
    * Upload KYC images and store in images JSONB field
    */
   async uploadImages(customerId: number, documentType: string | undefined, files: UploadedKycFile[]) {
+    try {
+      return await this.uploadImagesInternal(customerId, documentType, files);
+    } catch (error) {
+      await this.logUploadFailure(customerId, documentType, error);
+      throw error;
+    }
+  }
+
+  private async uploadImagesInternal(
+    customerId: number,
+    documentType: string | undefined,
+    files: UploadedKycFile[],
+  ) {
     this.ensureEnabled();
     this.sasaPayLogger.logIncomingImageUpload(
       customerId,
@@ -1352,19 +1366,6 @@ export class SasaPayKycService {
       );
     });
 
-    // Log submission for review
-    void this.logSubmissionEvent(
-      'submitted_for_review',
-      await this.getApplicationId(customerId),
-      parseInt(submissionId, 10),
-      `customer_${customerId}`,
-      {
-        submissionStatus: 'submitted_for_review',
-        uploadedDocuments: images,
-        metadata: { policyVersion: submission.policy_version },
-      },
-    );
-
     return this.getCurrentStatus(customerId);
   }
 
@@ -1398,17 +1399,6 @@ export class SasaPayKycService {
        LIMIT 1`,
       [customerId],
     );
-  }
-
-  /**
-   * Get application ID for a customer (helper for logging)
-   */
-  private async getApplicationId(customerId: number): Promise<number> {
-    const app = await this.db.queryOne(
-      `SELECT id FROM customer_applications WHERE customer_id = $1`,
-      [customerId],
-    );
-    return app?.id || 0;
   }
 
   private withRequiredSelfie(value: string[] | null | undefined): KycDocumentType[] {
@@ -1471,6 +1461,69 @@ export class SasaPayKycService {
 
   private safeOriginalName(fileName: string): string {
     return path.basename(fileName.replace(/\\/g, '/')).replace(/[\r\n\0]/g, '').slice(0, 255);
+  }
+
+  private async logUploadFailure(
+    customerId: number,
+    documentType: string | undefined,
+    error: unknown,
+  ): Promise<void> {
+    try {
+      const application = await this.db.queryOne<{
+        id: number;
+        applicant_detail_id: number | null;
+        sasapay_submission_status: string | null;
+      }>(
+        `SELECT ca.id,
+                sasapay.id AS applicant_detail_id,
+                sasapay.sasapay_submission_status
+         FROM customer_applications ca
+         LEFT JOIN customer_applicant_details sasapay
+           ON sasapay.customer_application_id = ca.id
+          AND sasapay.application_type = 'sasapay_kyc'
+         WHERE ca.customer_id = $1
+         ORDER BY (sasapay.id IS NOT NULL) DESC, ca.created_at DESC
+         LIMIT 1`,
+        [customerId],
+      );
+      if (!application) return;
+
+      const response = error instanceof HttpException ? error.getResponse() : null;
+      const responseBody = response && typeof response === 'object'
+        ? response as Record<string, unknown>
+        : {};
+      const responseMessage = responseBody.message;
+      const errorMessage = (
+        typeof response === 'string'
+          ? response
+          : typeof responseMessage === 'string'
+            ? responseMessage
+            : Array.isArray(responseMessage)
+              ? responseMessage.join(', ')
+              : error instanceof Error
+                ? error.message
+                : String(error)
+      ).slice(0, 2000);
+      const errorCode = typeof responseBody.code === 'string' ? responseBody.code : undefined;
+
+      await this.logSubmissionEvent(
+        'submission_failed',
+        application.id,
+        application.applicant_detail_id,
+        `customer_${customerId}`,
+        {
+          submissionStatus: application.sasapay_submission_status || undefined,
+          metadata: {
+            documentType: documentType || null,
+            errorMessage,
+            ...(errorCode ? { errorCode } : {}),
+            ...(error instanceof HttpException ? { httpStatus: error.getStatus() } : {}),
+          },
+        },
+      );
+    } catch (loggingError) {
+      console.error('[SASAPAY-KYC] Failed to log rejected image upload:', loggingError);
+    }
   }
 
   private ensureEnabled(): void {

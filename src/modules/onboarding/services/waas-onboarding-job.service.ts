@@ -832,6 +832,24 @@ export class WaasOnboardingJobService {
       throw new Error(`Required images for SasaPay submission ${payload.submissionId} are unavailable.`);
     }
 
+    const existingSasaPaySubmission = await this.db.query(
+      `SELECT cad.id::text AS submission_id, cad.sasapay_submission_status
+       FROM customer_applicant_details cad
+       JOIN customer_applications ca ON ca.id = cad.customer_application_id
+       WHERE ca.customer_id = $1
+         AND cad.application_type = 'sasapay_kyc'
+       ORDER BY ca.created_at DESC, cad.updated_at DESC
+       LIMIT 1`,
+      [payload.customerId],
+    );
+    if (existingSasaPaySubmission.rows.length > 0) {
+      const submission = existingSasaPaySubmission.rows[0];
+      throw new Error(
+        `SasaPay KYC submission ${submission.submission_id} is ${submission.sasapay_submission_status}; ` +
+        'ASTPP KYC image fallback is not allowed when a SasaPay submission exists.',
+      );
+    }
+
     // Query for both primary and wallet KYC details
     const rows = await this.db.query(
       `SELECT ca.id AS pg_application_id,

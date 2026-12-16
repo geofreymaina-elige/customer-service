@@ -44,6 +44,38 @@ test('passport onboarding is ready with front and selfie and does not require a 
   assert.deepEqual(readiness.missingDocuments, []);
 });
 
+test('KYC readiness reads document type and number from the same preferred KYC source', async () => {
+  let readinessQuery;
+  const service = {
+    queryOne: async (sql) => {
+      readinessQuery = sql;
+      return {
+        kyc_source: 'sasapay_kyc',
+        identity_document_type: 'NATIONAL_ID',
+        identity_document_number: null,
+        sasapay_submission_status: 'approved_for_psp',
+        sasapay_required_documents: ['document_front', 'document_back', 'selfie'],
+        sasapay_images: [
+          { type: 'document_front' },
+          { type: 'document_back' },
+          { type: 'selfie' },
+        ],
+        configured_document_types: ['national_id'],
+      };
+    },
+  };
+
+  const readiness = await KycReadinessService.getCustomerReadiness(service, 836);
+
+  assert.match(
+    readinessQuery,
+    /CASE\s+WHEN sasapay\.id IS NOT NULL THEN sasapay\.identity_document_number\s+WHEN wallet\.id IS NOT NULL THEN wallet\.identity_document_number\s+ELSE primary_kyc\.identity_document_number\s+END AS identity_document_number/s,
+  );
+  assert.equal(readiness.identityDocumentType, 'NATIONAL_ID');
+  assert.equal(readiness.identityDocumentNumber, null);
+  assert.equal(readiness.reason, 'missing_identity');
+});
+
 test('wallet customers use the KYC type used for initial SasaPay onboarding', async () => {
   const service = {
     queryOne: async () => ({
@@ -162,7 +194,7 @@ test('ASTPP sync leaves status unchanged for customers with a wallet or SasaPay 
   assert.equal(KycReadinessService.resolveAstppKycStatus('rejected', sasapayReadiness), null);
 });
 
-test('legacy image resolution keeps wallet priority and falls back to primary selfie', () => {
+test('legacy image resolution never mixes wallet and primary KYC images', () => {
   const images = KycReadinessService.resolveLegacyImageSources(
     {
       doc_front_url: 'wallet-front.jpg',
@@ -179,6 +211,21 @@ test('legacy image resolution keeps wallet priority and falls back to primary se
   assert.deepEqual(images, {
     document_front: 'wallet-front.jpg',
     document_back: 'wallet-back.jpg',
-    selfie: 'primary-selfie.jpg',
+    selfie: null,
   });
+
+  assert.deepEqual(
+    KycReadinessService.resolveLegacyImageSources(
+      null,
+      {
+        doc_front_url: 'primary-front.jpg',
+        passport_photo_url: 'primary-selfie.jpg',
+      },
+    ),
+    {
+      document_front: 'primary-front.jpg',
+      document_back: null,
+      selfie: 'primary-selfie.jpg',
+    },
+  );
 });

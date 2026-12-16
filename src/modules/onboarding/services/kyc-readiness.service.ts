@@ -84,16 +84,16 @@ export class KycReadinessService {
            WHEN primary_kyc.id IS NOT NULL THEN 'primary_kyc'
            ELSE NULL
          END AS kyc_source,
-         COALESCE(
-           sasapay.identity_document_type,
-           wallet.identity_document_type,
-           primary_kyc.identity_document_type
-         ) AS identity_document_type,
-         COALESCE(
-           sasapay.identity_document_number,
-           wallet.identity_document_number,
-           primary_kyc.identity_document_number
-         ) AS identity_document_number,
+         CASE
+           WHEN sasapay.id IS NOT NULL THEN sasapay.identity_document_type
+           WHEN wallet.id IS NOT NULL THEN wallet.identity_document_type
+           ELSE primary_kyc.identity_document_type
+         END AS identity_document_type,
+         CASE
+           WHEN sasapay.id IS NOT NULL THEN sasapay.identity_document_number
+           WHEN wallet.id IS NOT NULL THEN wallet.identity_document_number
+           ELSE primary_kyc.identity_document_number
+         END AS identity_document_number,
          CASE
            WHEN EXISTS (
              SELECT 1
@@ -184,27 +184,15 @@ export class KycReadinessService {
       walletImages.find((image) => image.image_type === imageType)?.filename || null;
 
     return {
-      document_front: this.firstValue(
-        wallet?.wallet_doc_front,
-        wallet?.doc_front_url,
-        imageFilename('identity_document'),
-        primary?.primary_doc_front,
-        primary?.doc_front_url,
-      ),
-      document_back: this.firstValue(
-        wallet?.wallet_doc_back,
-        wallet?.doc_back_url,
-        imageFilename('identity_document_back'),
-        primary?.primary_doc_back,
-        primary?.doc_back_url,
-      ),
-      selfie: this.firstValue(
-        wallet?.wallet_selfie,
-        wallet?.passport_photo_url,
-        imageFilename('passport_photo'),
-        primary?.primary_selfie,
-        primary?.passport_photo_url,
-      ),
+      document_front: wallet
+        ? this.firstValue(wallet.wallet_doc_front, wallet.doc_front_url, imageFilename('identity_document'))
+        : this.firstValue(primary?.primary_doc_front, primary?.doc_front_url),
+      document_back: wallet
+        ? this.firstValue(wallet.wallet_doc_back, wallet.doc_back_url, imageFilename('identity_document_back'))
+        : this.firstValue(primary?.primary_doc_back, primary?.doc_back_url),
+      selfie: wallet
+        ? this.firstValue(wallet.wallet_selfie, wallet.passport_photo_url, imageFilename('passport_photo'))
+        : this.firstValue(primary?.primary_selfie, primary?.passport_photo_url),
     };
   }
 
@@ -235,13 +223,13 @@ export class KycReadinessService {
     const identityDocumentNumber = record?.identity_document_number || null;
     const supportedDocumentType = this.getSupportedDocumentType(identityDocumentType);
     const legacyImageSources = this.resolveLegacyImageSources(
-      record ? {
+      record && source === 'wallet_kyc' ? {
         wallet_doc_front: record.wallet_doc_front,
         wallet_doc_back: record.wallet_doc_back,
         wallet_selfie: record.wallet_selfie,
         wallet_images: record.wallet_images,
       } : null,
-      record ? {
+      record && source === 'primary_kyc' ? {
         primary_doc_front: record.primary_doc_front,
         primary_doc_back: record.primary_doc_back,
         primary_selfie: record.primary_selfie,

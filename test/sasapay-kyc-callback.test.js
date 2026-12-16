@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { BadRequestException } = require('@nestjs/common');
+const { BadRequestException, ConflictException } = require('@nestjs/common');
 const { PATH_METADATA } = require('@nestjs/common/constants');
 const { test } = require('node:test');
 const { GlobalExceptionFilter } = require('../dist/src/core/errors/global-exception.filter.js');
@@ -465,6 +465,7 @@ test('KYC upload timeline events append separate rows with their actual event ty
 
 test('customer image upload creates a missing SasaPay KYC submission from the active policy', async () => {
   const queries = [];
+  const loggedEvents = [];
   const submittedForReview = [];
   const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'sasapay-kyc-upload-'));
   const service = Object.create(SasaPayKycService.prototype);
@@ -482,7 +483,9 @@ test('customer image upload creates a missing SasaPay KYC submission from the ac
     issuing_country: 'KEN',
     images: [],
   });
-  service.logSubmissionEvent = async () => {};
+  service.logSubmissionEvent = async (eventName, ...args) => {
+    loggedEvents.push({ eventName, args });
+  };
   service.sasaPayLogger = {
     logIncomingImageUpload: () => {},
     logImageUpload: () => {},
@@ -586,10 +589,86 @@ test('customer image upload creates a missing SasaPay KYC submission from the ac
     assert.deepEqual(result.uploadedDocuments, ['document_front', 'selfie']);
     assert.equal(result.submission.submissionId, 34);
     assert.deepEqual(submittedForReview, [{ customerId: 8, submissionId: 34 }]);
+    assert.ok(loggedEvents.some(({ eventName }) => eventName === 'documents_uploaded'));
+    assert.equal(loggedEvents.some(({ eventName }) => eventName === 'submitted_for_review'), false);
     assert.equal(queries.some(({ sql }) => sql.includes('INSERT INTO jobs')), false);
   } finally {
     await fs.rm(tempDirectory, { recursive: true, force: true });
   }
+});
+
+test('logs KYC upload errors with their message instead of logging successful review submission', async () => {
+  const inserts = [];
+  const service = Object.create(SasaPayKycService.prototype);
+  service.config = { get: () => true };
+  service.ensureEnabled = () => {};
+  service.maxUploadBytes = 20 * 1024 * 1024;
+  service.detectMimeType = () => 'image/jpeg';
+  service.sasaPayLogger = { logIncomingImageUpload: () => {} };
+  service.ensureSystemCase = async () => {
+    throw new ConflictException({
+      code: 'KYC_ALREADY_APPROVED',
+      message: 'Your KYC application is already approved.',
+      errors: ['No new KYC document images can be submitted after approval.'],
+    });
+  };
+  service.db = {
+    queryOne: async (sql) => {
+      if (sql.includes('SELECT accepted_mime_types, max_file_size_bytes')) {
+        return { accepted_mime_types: ['image/jpeg'], max_file_size_bytes: 20971520 };
+      }
+      if (sql.includes('SELECT ca.kyc_status, cad.sasapay_submission_status')) {
+        return {
+          kyc_status: 'approved',
+          sasapay_submission_status: 'awaiting_documents',
+          images: [],
+          identity_document_type: 'NATIONAL_ID',
+        };
+      }
+      if (sql.includes('FROM customer_applications ca')) {
+        return {
+          id: 21,
+          applicant_detail_id: 34,
+          sasapay_submission_status: 'awaiting_documents',
+        };
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+    query: async (sql, params) => {
+      inserts.push({ sql, params });
+      return { rows: [] };
+    },
+  };
+
+  const image = (fieldname) => ({
+    fieldname,
+    originalname: `${fieldname}.jpg`,
+    mimetype: 'image/jpeg',
+    size: 3,
+    buffer: Buffer.from([0xff, 0xd8, 0xff]),
+  });
+
+  await assert.rejects(
+    service.uploadImages(8, 'national_id', [
+      image('document_front'),
+      image('document_back'),
+      image('selfie'),
+    ]),
+    (error) => {
+      const response = error.response || error.getResponse?.();
+      assert.equal(response.code, 'KYC_ALREADY_APPROVED');
+      return true;
+    },
+  );
+
+  assert.equal(inserts.length, 1);
+  assert.equal(inserts[0].params[2], 'submission_failed');
+  assert.deepEqual(JSON.parse(inserts[0].params[13]), {
+    documentType: 'national_id',
+    errorMessage: 'Your KYC application is already approved.',
+    errorCode: 'KYC_ALREADY_APPROVED',
+    httpStatus: 409,
+  });
 });
 
 test('rejects incomplete National ID images before creating or saving a submission', async () => {
@@ -609,6 +688,7 @@ test('rejects incomplete National ID images before creating or saving a submissi
         return { accepted_mime_types: ['image/jpeg'], max_file_size_bytes: 20971520 };
       }
       if (sql.includes('SELECT ca.kyc_status, cad.sasapay_submission_status')) return null;
+      if (sql.includes('FROM customer_applications ca')) return null;
       throw new Error(`Unexpected query: ${sql}`);
     },
   };
@@ -652,6 +732,7 @@ test('does not complete an existing partial submission with only the missing ima
           images: [{ type: 'document_front' }, { type: 'selfie' }],
         };
       }
+      if (sql.includes('FROM customer_applications ca')) return null;
       throw new Error(`Unexpected query: ${sql}`);
     },
   };
@@ -1056,6 +1137,7 @@ test('passport upload rejects a back image because it is not required for passpo
   const service = Object.create(SasaPayKycService.prototype);
   service.ensureEnabled = () => {};
   service.sasaPayLogger = { logIncomingImageUpload: () => {} };
+  service.db = { queryOne: async () => null };
   service.ensureSystemCase = async () => {
     throw new Error('Type-incompatible images must be rejected before submission creation');
   };
@@ -1079,6 +1161,7 @@ test('missing or unsupported documentType is rejected before creating a submissi
   service.sasaPayLogger = {
     logIncomingImageUpload: (customerId, documentType, files) => loggedUploads.push({ customerId, documentType, files }),
   };
+  service.db = { queryOne: async () => null };
   service.ensureSystemCase = async () => {
     throw new Error('Invalid document type must be rejected before creating a submission');
   };

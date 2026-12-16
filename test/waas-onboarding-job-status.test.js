@@ -66,6 +66,9 @@ test('legacy passport KYC image transfer requires front and selfie but not back'
   service.db = {
     query: async (sql) => {
       if (sql.includes('SELECT cad.id::text AS submission_id')) return { rows: [] };
+      if (sql.includes('SELECT cad.id::text AS submission_id, cad.sasapay_submission_status')) {
+        return { rows: [] };
+      }
       return {
         rows: [{
           pg_application_id: 7,
@@ -98,6 +101,88 @@ test('legacy passport KYC image transfer requires front and selfie but not back'
   } finally {
     await fs.rm(temporaryDirectory, { recursive: true, force: true });
   }
+});
+
+test('does not fall back to ASTPP images when a SasaPay KYC submission exists', async () => {
+  const queries = [];
+  const service = Object.create(WaasOnboardingJobService.prototype);
+  service.config = { get: () => true };
+  service.logger = { log: () => {}, warn: () => {} };
+  service.db = {
+    query: async (sql, params) => {
+      queries.push({ sql, params });
+      if (sql.includes('AND $2::boolean')) return { rows: [] };
+      if (sql.includes('SELECT cad.id::text AS submission_id, cad.sasapay_submission_status')) {
+        return {
+          rows: [{
+            submission_id: '26749',
+            sasapay_submission_status: 'awaiting_documents',
+          }],
+        };
+      }
+      return { rows: [] };
+    },
+  };
+
+  await assert.rejects(
+    service.step2_FetchKycImagesViaHttp(
+      { customerId: 10, astppId: 836, applicationId: null },
+      { step: 'fetch_images' },
+    ),
+    /ASTPP KYC image fallback is not allowed when a SasaPay submission exists/,
+  );
+
+  assert.equal(queries.some(({ sql }) =>
+    sql.includes("cad.application_type IN ('wallet_kyc', 'primary_kyc')"),
+  ), false);
+});
+
+test('does not combine wallet images with primary KYC images for SasaPay transfer', async () => {
+  const downloads = [];
+  const service = Object.create(WaasOnboardingJobService.prototype);
+  service.config = { get: () => false };
+  service.astppImagesBaseUrl = 'https://images.example.test';
+  service.logger = { log: () => {}, warn: () => {} };
+  service.db = {
+    query: async (sql) => {
+      if (sql.includes('AND $2::boolean')) return { rows: [] };
+      if (sql.includes("cad.application_type = 'sasapay_kyc'")) return { rows: [] };
+      return {
+        rows: [
+          {
+            pg_application_id: 7,
+            astpp_application_id: 710001,
+            application_type: 'wallet_kyc',
+            identity_document_type: 'NATIONAL_ID',
+            doc_front_url: 'wallet-front.jpg',
+            doc_back_url: 'wallet-back.jpg',
+            passport_photo_url: null,
+            images: [],
+          },
+          {
+            pg_application_id: 7,
+            astpp_application_id: 710001,
+            application_type: 'primary_kyc',
+            identity_document_type: 'NATIONAL_ID',
+            doc_front_url: 'primary-front.jpg',
+            doc_back_url: 'primary-back.jpg',
+            passport_photo_url: 'primary-selfie.jpg',
+            images: [],
+          },
+        ],
+      };
+    },
+  };
+  service.downloadIfMissing = async (url) => { downloads.push(url); };
+
+  await assert.rejects(
+    service.step2_FetchKycImagesViaHttp(
+      { customerId: 10, astppId: 836, applicationId: null },
+      { step: 'fetch_images' },
+    ),
+    /Missing required KYC images for customer 10: selfie/,
+  );
+  assert.equal(downloads.length, 0);
 });
 
 test('legacy KYC upload moves the SasaPay account to awaiting approval', async () => {
