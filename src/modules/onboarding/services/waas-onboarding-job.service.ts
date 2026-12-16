@@ -470,6 +470,7 @@ export class WaasOnboardingJobService {
       await client.query('BEGIN');
 
       const kycStatus = this.mapKycStatus(application?.status);
+      const initialKycStatus = kycStatus === 'approved' ? 'pending' : kycStatus;
       const deletedAt = account.deleted === 1 ? new Date() : null;
 
       // Resolve country_code from ASTPP countrycode table (load map for this call)
@@ -545,6 +546,7 @@ export class WaasOnboardingJobService {
         [account.id],
       );
       customerId = customerRow.rows[0].id;
+      let customerApplicationId: number | null = null;
 
       // 2. Upsert primary_kyc customer_applications + applicant_details
       if (application && applicant_details) {
@@ -555,7 +557,6 @@ export class WaasOnboardingJobService {
              synced_at, created_at, updated_at
            ) VALUES ($1,$2,$3,$4,$5,$6,$7, NOW(),$8, NOW())
            ON CONFLICT (application_id) DO UPDATE SET
-             kyc_status = EXCLUDED.kyc_status,
              approved_at = EXCLUDED.approved_at,
              rejected_at = EXCLUDED.rejected_at,
              synced_at = NOW(),
@@ -566,14 +567,14 @@ export class WaasOnboardingJobService {
             account.id,
             application.application_id,
             application.applicationid || null,
-            kycStatus,
+            initialKycStatus,
             parseTimestampOrNull(application.approved_date),
             parseTimestampOrNull(application.rejected_date),
             parseTimestampOrNull(application.creation_date) || new Date(),
           ],
         );
 
-        const customerApplicationId = appResult.rows[0].id;
+        customerApplicationId = appResult.rows[0].id;
 
         await client.query(
           `INSERT INTO customer_applicant_details (
@@ -676,6 +677,19 @@ export class WaasOnboardingJobService {
             imagesJson,
           ],
         );
+      }
+
+      if (customerApplicationId) {
+        const readiness = await KycReadinessService.getCustomerReadiness(client, customerId);
+        const resolvedKycStatus = KycReadinessService.resolveAstppKycStatus(kycStatus, readiness);
+        if (resolvedKycStatus) {
+          await client.query(
+            `UPDATE customer_applications
+             SET kyc_status = $1, updated_at = NOW()
+             WHERE id = $2`,
+            [resolvedKycStatus, customerApplicationId],
+          );
+        }
       }
 
       await client.query('COMMIT');

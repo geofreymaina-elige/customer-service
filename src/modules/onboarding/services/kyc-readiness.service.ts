@@ -1,4 +1,5 @@
 import type { DatabaseService } from '../../../core/database/database.service';
+import type { PoolClient } from 'pg';
 
 export const KYC_IMAGE_TYPES = ['document_front', 'document_back', 'selfie'] as const;
 export type KycImageType = typeof KYC_IMAGE_TYPES[number];
@@ -28,6 +29,8 @@ type KycRecord = {
   sasapay_images?: Array<{ type?: string }> | null;
   configured_document_types?: string[] | null;
   initial_onboarding_identity_document_type?: string | null;
+  has_customer_wallet?: boolean;
+  has_sasapay_kyc?: boolean;
   wallet_doc_front?: string | null;
   wallet_doc_back?: string | null;
   wallet_selfie?: string | null;
@@ -65,15 +68,16 @@ export type CustomerKycReadiness = {
   reason: 'ready' | 'missing_kyc' | 'missing_identity' | 'unsupported_document_type'
     | 'sasapay_submission_not_approved' | 'missing_images';
   legacyImageSources: LegacyKycImageSources;
+  hasCustomerWallet: boolean;
+  hasSasapayKyc: boolean;
 };
 
 export class KycReadinessService {
   static async getCustomerReadiness(
-    db: Pick<DatabaseService, 'queryOne'>,
+    db: Pick<DatabaseService, 'queryOne'> | Pick<PoolClient, 'query'>,
     customerId: number,
   ): Promise<CustomerKycReadiness> {
-    const record = await db.queryOne<KycRecord>(
-      `SELECT
+    const query = `SELECT
          CASE
            WHEN sasapay.id IS NOT NULL THEN 'sasapay_kyc'
            WHEN wallet.id IS NOT NULL THEN 'wallet_kyc'
@@ -110,6 +114,12 @@ export class KycReadinessService {
            ),
            ARRAY[]::text[]
          ) AS configured_document_types,
+         EXISTS (
+         SELECT 1
+         FROM customer_wallets customer_wallet
+         WHERE customer_wallet.customer_id = ca.customer_id
+         ) AS has_customer_wallet,
+         sasapay.id IS NOT NULL AS has_sasapay_kyc,
          wallet.doc_front_url AS wallet_doc_front,
          wallet.doc_back_url AS wallet_doc_back,
          wallet.passport_photo_url AS wallet_selfie,
@@ -129,11 +139,24 @@ export class KycReadinessService {
         AND primary_kyc.application_type = 'primary_kyc'
        WHERE ca.customer_id = $1
        ORDER BY ca.created_at DESC
-       LIMIT 1`,
-      [customerId],
-    );
+       LIMIT 1`;
+    const params = [customerId];
+    const record = 'queryOne' in db
+      ? await db.queryOne<KycRecord>(query, params)
+      : (await db.query<KycRecord>(query, params)).rows[0] || null;
 
     return this.evaluate(record);
+  }
+
+  static resolveAstppKycStatus(
+    astppStatus: string,
+    readiness: CustomerKycReadiness,
+  ): string | null {
+    if (readiness.hasCustomerWallet || readiness.hasSasapayKyc) return null;
+    if (astppStatus !== 'approved') return astppStatus;
+    if (readiness.canStartOnboarding) return 'approved';
+    if (readiness.reason === 'unsupported_document_type') return 'manual_kyc_required';
+    return 'requires_kyc_upload';
   }
 
   static getSupportedDocumentType(documentType: string | null | undefined): SasaPayDocumentType | null {
@@ -279,6 +302,8 @@ export class KycReadinessService {
       canStartOnboarding: reason === 'ready',
       reason,
       legacyImageSources,
+      hasCustomerWallet: !!record?.has_customer_wallet,
+      hasSasapayKyc: !!record?.has_sasapay_kyc,
     };
   }
 

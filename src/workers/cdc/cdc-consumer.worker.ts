@@ -4,6 +4,7 @@ import { DatabaseService } from '../../core/database/database.service';
 import { AstppMysqlService } from '../../core/astpp-mysql/astpp-mysql.service';
 import { parseDateOrNull, parseTimestampOrNull } from '../../core/utils/date.util';
 import { mapAstppToPostgres } from '../../core/constants';
+import { KycReadinessService } from '../../modules/onboarding/services/kyc-readiness.service';
 import { Kafka, Consumer, EachMessagePayload } from 'kafkajs';
 
 interface KafkaEvent {
@@ -360,6 +361,7 @@ export class CdcConsumerWorker implements OnModuleInit, OnModuleDestroy {
 
       const customer_id = customerResult.rows[0].id;
       const kyc_status = this.mapKycStatus(status);
+      const initialKycStatus = kyc_status === 'approved' ? 'pending' : kyc_status;
 
       // Upsert application
       const appResult = await client.query(`
@@ -371,7 +373,6 @@ export class CdcConsumerWorker implements OnModuleInit, OnModuleDestroy {
           $1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW(), NOW()
         )
         ON CONFLICT (application_id) DO UPDATE SET
-          kyc_status = EXCLUDED.kyc_status,
           approved_at = EXCLUDED.approved_at,
           rejected_at = EXCLUDED.rejected_at,
           sync_version = EXCLUDED.sync_version,
@@ -383,13 +384,23 @@ export class CdcConsumerWorker implements OnModuleInit, OnModuleDestroy {
         astpp_id,
         application_id,
         event.applicationid || null,
-        kyc_status,
+        initialKycStatus,
         parseTimestampOrNull(approved_date),
         parseTimestampOrNull(rejected_date),
         __source_ts_ms,
       ]);
 
       const customerApplicationId = appResult.rows[0].id;
+      const readiness = await KycReadinessService.getCustomerReadiness(client, customer_id);
+      const resolvedKycStatus = KycReadinessService.resolveAstppKycStatus(kyc_status, readiness);
+      if (resolvedKycStatus) {
+        await client.query(
+          `UPDATE customer_applications
+           SET kyc_status = $1, updated_at = NOW()
+           WHERE id = $2`,
+          [resolvedKycStatus, customerApplicationId],
+        );
+      }
 
       // Update customer status if KYC approved
       if (kyc_status === 'approved') {
@@ -487,6 +498,30 @@ export class CdcConsumerWorker implements OnModuleInit, OnModuleDestroy {
         registration_type || null,
         __source_ts_ms,
       ]);
+
+      const astppApplication = await this.astppMysql.queryOne<{ status: number }>(
+        `SELECT status
+         FROM applications
+         WHERE accountid = ? AND deleted = 0
+         ORDER BY id DESC
+         LIMIT 1`,
+        [astpp_id],
+      );
+      if (astppApplication) {
+        const readiness = await KycReadinessService.getCustomerReadiness(client, customer_id);
+        const resolvedKycStatus = KycReadinessService.resolveAstppKycStatus(
+          this.mapKycStatus(astppApplication.status),
+          readiness,
+        );
+        if (resolvedKycStatus) {
+          await client.query(
+            `UPDATE customer_applications
+             SET kyc_status = $1, updated_at = NOW()
+             WHERE id = $2`,
+            [resolvedKycStatus, customer_application_id],
+          );
+        }
+      }
 
       await client.query('COMMIT');
       this.logger.log(`Applicant details for customer ${astpp_id} updated`);

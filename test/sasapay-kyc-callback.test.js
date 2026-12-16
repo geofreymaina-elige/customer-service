@@ -835,6 +835,58 @@ test('approved KYC application returns an informative early conflict', async () 
   );
 });
 
+test('allows upload when SasaPay awaits KYC despite an approved application flag', async () => {
+  const service = Object.create(SasaPayKycService.prototype);
+  service.config = { get: () => true };
+  service.db = {
+    queryOne: async (sql) => {
+      if (sql.includes('FROM document_policies')) {
+        return { id: 5, version: 1, required_documents: ['document_front', 'document_back', 'selfie'] };
+      }
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+    transaction: async (callback) => callback({
+      query: async (sql) => {
+        if (sql.includes('SELECT id, kyc_status')) {
+          return {
+            rows: [{
+              id: 21,
+              kyc_status: 'approved',
+              sasapay_account_status: 'AWAITING_KYC_UPLOAD',
+            }],
+          };
+        }
+        if (sql.includes('SELECT id, sasapay_submission_status, identity_document_type, images')) {
+          return {
+            rows: [{
+              id: 34,
+              sasapay_submission_status: 'awaiting_documents',
+              identity_document_type: 'NATIONAL_ID',
+              images: [],
+            }],
+          };
+        }
+        throw new Error(`Unexpected SQL: ${sql}`);
+      },
+    }),
+  };
+  service.getCustomerApplicationAndDocument = async () => ({
+    id: 21,
+    customer_id: 8,
+    identity_document_type: 'NATIONAL_ID',
+  });
+
+  const submissionId = await service.ensureSystemCase(
+    8,
+    'Customer initiated SasaPay KYC document upload.',
+    true,
+    true,
+    'national_id',
+  );
+
+  assert.equal(submissionId, 34);
+});
+
 test('psp_approved and processing states return informative state conflicts', async () => {
   for (const status of ['psp_approved', 'processing_psp_upload', 'awaiting_psp_result']) {
     const service = Object.create(SasaPayKycService.prototype);

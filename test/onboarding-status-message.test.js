@@ -566,10 +566,67 @@ function createOnboardingService({
   const publishedStates = [];
   const notificationCalls = [];
   const enqueuedJobs = [];
+  const getReadinessRecord = () => {
+    const useDefault = (key, fallback) =>
+      Object.prototype.hasOwnProperty.call(onboardingKyc, key)
+        ? onboardingKyc[key]
+        : fallback;
+    const walletDocumentType = useDefault(
+      'wallet_identity_document_type',
+      onboardingKyc.application_type === 'wallet_kyc'
+        ? onboardingKyc.identity_document_type
+        : null,
+    );
+    const primaryDocumentType = useDefault(
+      'primary_identity_document_type',
+      onboardingKyc.application_type === 'primary_kyc'
+        ? onboardingKyc.identity_document_type
+        : null,
+    );
+
+    return {
+      ...onboardingKyc,
+      kyc_source: onboardingKyc.application_type,
+      initial_onboarding_identity_document_type: hasWallet
+        ? walletDocumentType || primaryDocumentType
+        : primaryDocumentType,
+      sasapay_submission_status: onboardingKyc.sasapay_submission_status,
+      sasapay_required_documents: onboardingKyc.required_documents,
+      sasapay_images: onboardingKyc.images,
+      configured_document_types: ['national_id', 'passport', 'alien_id'],
+      has_customer_wallet: hasWallet,
+      has_sasapay_kyc: onboardingKyc.application_type === 'sasapay_kyc',
+      wallet_doc_front: useDefault(
+        'wallet_doc_front',
+        onboardingKyc.application_type === 'wallet_kyc' ? 'front.jpg' : null,
+      ),
+      wallet_doc_back: useDefault(
+        'wallet_doc_back',
+        onboardingKyc.application_type === 'wallet_kyc' ? 'back.jpg' : null,
+      ),
+      wallet_selfie: useDefault(
+        'wallet_selfie',
+        onboardingKyc.application_type === 'wallet_kyc' ? 'selfie.jpg' : null,
+      ),
+      primary_doc_front: useDefault(
+        'primary_doc_front',
+        onboardingKyc.application_type === 'primary_kyc' ? 'front.jpg' : null,
+      ),
+      primary_doc_back: useDefault(
+        'primary_doc_back',
+        onboardingKyc.application_type === 'primary_kyc' ? 'back.jpg' : null,
+      ),
+      primary_selfie: useDefault(
+        'primary_selfie',
+        onboardingKyc.application_type === 'primary_kyc' ? 'selfie.jpg' : null,
+      ),
+    };
+  };
   const database = {
     transaction: async (callback) => callback({
       query: async (sql, params = []) => {
         transactionQueries.push({ sql, params });
+        if (sql.includes('AS kyc_source')) return { rows: [getReadinessRecord()] };
         if (sql.includes('UPDATE customers') && sql.includes('RETURNING astpp_id')) {
           return { rows: [{ astpp_id: 20528 }] };
         }
@@ -595,57 +652,7 @@ function createOnboardingService({
     }),
     queryOne: async (sql) => {
       if (sql.includes('AS kyc_source')) {
-        const useDefault = (key, fallback) =>
-          Object.prototype.hasOwnProperty.call(onboardingKyc, key)
-            ? onboardingKyc[key]
-            : fallback;
-        const walletDocumentType = useDefault(
-          'wallet_identity_document_type',
-          onboardingKyc.application_type === 'wallet_kyc'
-            ? onboardingKyc.identity_document_type
-            : null,
-        );
-        const primaryDocumentType = useDefault(
-          'primary_identity_document_type',
-          onboardingKyc.application_type === 'primary_kyc'
-            ? onboardingKyc.identity_document_type
-            : null,
-        );
-        return {
-          ...onboardingKyc,
-          kyc_source: onboardingKyc.application_type,
-          initial_onboarding_identity_document_type: hasWallet
-            ? walletDocumentType || primaryDocumentType
-            : primaryDocumentType,
-          sasapay_submission_status: onboardingKyc.sasapay_submission_status,
-          sasapay_required_documents: onboardingKyc.required_documents,
-          sasapay_images: onboardingKyc.images,
-          configured_document_types: ['national_id', 'passport', 'alien_id'],
-          wallet_doc_front: useDefault(
-            'wallet_doc_front',
-            onboardingKyc.application_type === 'wallet_kyc' ? 'front.jpg' : null,
-          ),
-          wallet_doc_back: useDefault(
-            'wallet_doc_back',
-            onboardingKyc.application_type === 'wallet_kyc' ? 'back.jpg' : null,
-          ),
-          wallet_selfie: useDefault(
-            'wallet_selfie',
-            onboardingKyc.application_type === 'wallet_kyc' ? 'selfie.jpg' : null,
-          ),
-          primary_doc_front: useDefault(
-            'primary_doc_front',
-            onboardingKyc.application_type === 'primary_kyc' ? 'front.jpg' : null,
-          ),
-          primary_doc_back: useDefault(
-            'primary_doc_back',
-            onboardingKyc.application_type === 'primary_kyc' ? 'back.jpg' : null,
-          ),
-          primary_selfie: useDefault(
-            'primary_selfie',
-            onboardingKyc.application_type === 'primary_kyc' ? 'selfie.jpg' : null,
-          ),
-        };
+        return getReadinessRecord();
       }
       if (sql.includes('FROM customer_wallets')) return hasWallet ? { id: 55 } : null;
       if (sql.includes('FROM customer_applications ca') && sql.includes('customer_applicant_details cad')) {
@@ -727,13 +734,13 @@ test('device onboarding synchronizes the active ASTPP record and retires the old
     },
   };
   const { service, transactionQueries, publishedStates, notificationCalls } =
-    createOnboardingService({ astppCustomer });
+    createOnboardingService({ astppCustomer, hasWallet: false });
 
   const result = await service.onboardUserDevice({ astpp_id: '31553' });
 
   assert.equal(result.user.astppId, 31553);
   assert.equal(result.user.phoneNumber, '254700000001');
-  assert.equal(result.otpPending, false);
+  assert.equal(result.otpPending, true);
   assert.ok(transactionQueries.some(({ sql, params }) =>
     sql.includes('UPDATE customers') &&
     sql.includes('RETURNING astpp_id') &&
@@ -741,11 +748,11 @@ test('device onboarding synchronizes the active ASTPP record and retires the old
     params[1] === 31553,
   ));
   const applicationSync = transactionQueries.find(({ sql }) => sql.includes('INSERT INTO customer_applications'));
-  assert.equal(applicationSync.params[4], 'approved');
-  assert.match(
-    applicationSync.sql,
-    /kyc_status = CASE\s+WHEN customer_applications\.kyc_status IN \(\s*'manual_kyc_required', 'requires_kyc_upload', 'processing'\s*\)\s+THEN customer_applications\.kyc_status\s+ELSE EXCLUDED\.kyc_status\s+END/s,
+  assert.equal(applicationSync.params[4], 'pending');
+  const readinessResolvedStatus = transactionQueries.find(({ sql }) =>
+    sql.includes('UPDATE customer_applications') && sql.includes('SET kyc_status'),
   );
+  assert.deepEqual(readinessResolvedStatus.params, ['approved', 44]);
   assert.ok(transactionQueries.some(({ sql }) => sql.includes('INSERT INTO customer_applicant_details')));
   assert.deepEqual(publishedStates, [[
     EventType.CustomerOnboardingStateChanged,

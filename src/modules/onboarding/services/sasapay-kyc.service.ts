@@ -358,7 +358,7 @@ export class SasaPayKycService {
     if (customerUploadFlow) {
       return this.db.transaction(async (client) => {
         const lockedApplication = await client.query(
-          `SELECT id, kyc_status
+          `SELECT id, kyc_status, sasapay_account_status
            FROM customer_applications
            WHERE id = $1
            FOR UPDATE`,
@@ -371,7 +371,10 @@ export class SasaPayKycService {
             message: `The KYC application for customer ${customerId} was not found.`,
           });
         }
-        if (lockedApp.kyc_status === 'approved') {
+        if (
+          lockedApp.kyc_status === 'approved'
+          && lockedApp.sasapay_account_status !== 'AWAITING_KYC_UPLOAD'
+        ) {
           throw new ConflictException({
             code: 'KYC_ALREADY_APPROVED',
             message: this.describeSubmissionState(customerId, null, 'approved'),

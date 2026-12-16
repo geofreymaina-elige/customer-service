@@ -3,6 +3,7 @@ import { AstppMysqlService } from '../../core/astpp-mysql/astpp-mysql.service';
 import { DatabaseService } from '../../core/database/database.service';
 import { parseDateOrNull, parseTimestampOrNull } from '../../core/utils/date.util';
 import { mapAstppToPostgres } from '../../core/constants';
+import { KycReadinessService } from '../../modules/onboarding/services/kyc-readiness.service';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 
@@ -234,6 +235,7 @@ export class SnapshotWorker {
 
       // Determine KYC statuses
       const kycStatus = this.mapKycStatus(application?.status);
+      const initialKycStatus = kycStatus === 'approved' ? 'pending' : kycStatus;
 
       // Determine deleted_at from ASTPP deleted flag
       const deletedAt = Number(account.deleted) === 1 ? new Date() : null;
@@ -344,7 +346,6 @@ export class SnapshotWorker {
             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), $12, NOW()
           )
           ON CONFLICT (application_id) DO UPDATE SET
-            kyc_status = EXCLUDED.kyc_status,
             approved_at = EXCLUDED.approved_at,
             rejected_at = EXCLUDED.rejected_at,
             rejection_reason = EXCLUDED.rejection_reason,
@@ -359,7 +360,7 @@ export class SnapshotWorker {
           account.id,
           application.application_id,
           application.applicationid || null,
-          kycStatus,
+          initialKycStatus,
           parseTimestampOrNull(application.approved_date),
           parseTimestampOrNull(application.rejected_date),
           wallet_kyc?.rejection_reason || null,
@@ -448,6 +449,17 @@ export class SnapshotWorker {
             wallet_kyc.physical_address || null,
             imagesJson,
           ]);
+        }
+
+        const readiness = await KycReadinessService.getCustomerReadiness(client, customerId);
+        const resolvedKycStatus = KycReadinessService.resolveAstppKycStatus(kycStatus, readiness);
+        if (resolvedKycStatus) {
+          await client.query(
+            `UPDATE customer_applications
+             SET kyc_status = $1, updated_at = NOW()
+             WHERE id = $2`,
+            [resolvedKycStatus, customerApplicationId],
+          );
         }
       }
 

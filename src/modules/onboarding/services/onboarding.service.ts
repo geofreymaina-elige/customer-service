@@ -392,6 +392,7 @@ export class OnboardingService {
       );
       const customer = customerResult.rows[0];
       const applicationStatus = this.mapAstppApplicationStatus(astppCustomer.applicationStatus);
+      const initialKycStatus = applicationStatus === 'approved' ? 'pending' : applicationStatus;
       const applicationResult = await client.query(
         `INSERT INTO customer_applications (
            customer_id, astpp_id, application_id, application_number,
@@ -402,12 +403,6 @@ export class OnboardingService {
            astpp_id = EXCLUDED.astpp_id,
            application_id = COALESCE(EXCLUDED.application_id, customer_applications.application_id),
            application_number = COALESCE(EXCLUDED.application_number, customer_applications.application_number),
-           kyc_status = CASE
-             WHEN customer_applications.kyc_status IN (
-               'manual_kyc_required', 'requires_kyc_upload', 'processing'
-             ) THEN customer_applications.kyc_status
-             ELSE EXCLUDED.kyc_status
-           END,
            approved_at = EXCLUDED.approved_at,
            rejected_at = EXCLUDED.rejected_at,
            synced_at = NOW(),
@@ -418,7 +413,7 @@ export class OnboardingService {
           astppCustomer.accountId,
           astppCustomer.applicationId ?? null,
           astppCustomer.applicationNumber ?? null,
-          applicationStatus,
+          initialKycStatus,
           astppCustomer.approvedAt ?? null,
           astppCustomer.rejectedAt ?? null,
         ],
@@ -463,6 +458,17 @@ export class OnboardingService {
             applicant.documentFrontUrl ?? null,
             applicant.documentBackUrl ?? null,
           ],
+        );
+      }
+
+      const readiness = await KycReadinessService.getCustomerReadiness(client, customer.id);
+      const resolvedKycStatus = KycReadinessService.resolveAstppKycStatus(applicationStatus, readiness);
+      if (resolvedKycStatus) {
+        await client.query(
+          `UPDATE customer_applications
+           SET kyc_status = $1, updated_at = NOW()
+           WHERE id = $2`,
+          [resolvedKycStatus, applicationResult.rows[0].id],
         );
       }
 

@@ -119,6 +119,49 @@ test('customers without wallet KYC are restricted to their primary KYC type', as
   assert.deepEqual(readiness.allowedDocuments, ['national_id']);
 });
 
+test('ASTPP approval requires supported KYC with all document images', async () => {
+  const ready = {
+    hasCustomerWallet: false,
+    hasSasapayKyc: false,
+    canStartOnboarding: true,
+    reason: 'ready',
+  };
+  const missingImages = {
+    ...ready,
+    canStartOnboarding: false,
+    reason: 'missing_images',
+  };
+  const unsupportedDocument = {
+    ...ready,
+    canStartOnboarding: false,
+    reason: 'unsupported_document_type',
+  };
+
+  assert.equal(KycReadinessService.resolveAstppKycStatus('approved', ready), 'approved');
+  assert.equal(
+    KycReadinessService.resolveAstppKycStatus('approved', missingImages),
+    'requires_kyc_upload',
+  );
+  assert.equal(
+    KycReadinessService.resolveAstppKycStatus('approved', unsupportedDocument),
+    'manual_kyc_required',
+  );
+  assert.equal(KycReadinessService.resolveAstppKycStatus('rejected', ready), 'rejected');
+});
+
+test('ASTPP sync leaves status unchanged for customers with a wallet or SasaPay KYC', async () => {
+  const readiness = {
+    hasCustomerWallet: true,
+    hasSasapayKyc: false,
+    canStartOnboarding: true,
+    reason: 'ready',
+  };
+  const sasapayReadiness = { ...readiness, hasCustomerWallet: false, hasSasapayKyc: true };
+
+  assert.equal(KycReadinessService.resolveAstppKycStatus('approved', readiness), null);
+  assert.equal(KycReadinessService.resolveAstppKycStatus('rejected', sasapayReadiness), null);
+});
+
 test('legacy image resolution keeps wallet priority and falls back to primary selfie', () => {
   const images = KycReadinessService.resolveLegacyImageSources(
     {
