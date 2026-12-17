@@ -141,6 +141,38 @@ test('does not fall back to ASTPP images when a SasaPay KYC submission exists', 
   ), false);
 });
 
+test('logs the SasaPay image lookup SQL and PostgreSQL error location without parameters', async () => {
+  const databaseError = Object.assign(new Error('inconsistent types deduced for parameter $1'), {
+    code: '42P08',
+    position: '456',
+  });
+  const errorLogs = [];
+  const service = Object.create(WaasOnboardingJobService.prototype);
+  service.config = { get: () => true };
+  service.logger = {
+    log: () => {},
+    error: (message) => errorLogs.push(message),
+  };
+  service.db = {
+    query: async () => { throw databaseError; },
+  };
+
+  await assert.rejects(
+    service.step2_FetchKycImagesViaHttp(
+      { customerId: 10, astppId: 836, applicationId: 1, submissionId: '26749' },
+      { step: 'fetch_images' },
+    ),
+    (error) => error === databaseError,
+  );
+
+  assert.equal(errorLogs.length, 1);
+  assert.match(errorLogs[0], /STEP 2 SasaPay image lookup/);
+  assert.match(errorLogs[0], /"code":"42P08"/);
+  assert.match(errorLogs[0], /"position":"456"/);
+  assert.match(errorLogs[0], /"sql":"SELECT cad\.id::text AS submission_id/);
+  assert.equal(errorLogs[0].includes('26749'), false);
+});
+
 test('does not combine wallet images with primary KYC images for SasaPay transfer', async () => {
   const downloads = [];
   const service = Object.create(WaasOnboardingJobService.prototype);

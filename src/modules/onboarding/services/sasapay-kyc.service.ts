@@ -837,14 +837,7 @@ export class SasaPayKycService {
       metadata?: Record<string, unknown>;
     } = {},
   ): Promise<void> {
-    const application = await this.db.queryOne<{
-      id: number;
-      applicant_detail_id: number | null;
-      sasapay_request_id: string | null;
-      sasapay_account_number: string | null;
-      sasapay_account_status: string | null;
-    }>(
-      `SELECT ca.id,
+    const applicationLookupSql = `SELECT ca.id,
               ca.sasapay_request_id,
               ca.sasapay_account_number,
               ca.sasapay_account_status,
@@ -855,9 +848,21 @@ export class SasaPayKycService {
         AND sasapay.application_type = 'sasapay_kyc'
         AND ($2::text IS NULL OR sasapay.id::text = $2)
        WHERE ca.customer_id = $1
-       LIMIT 1`,
-      [customerId, submissionId || null],
-    );
+       LIMIT 1`;
+    const application = await this.db.queryOne<{
+      id: number;
+      applicant_detail_id: number | null;
+      sasapay_request_id: string | null;
+      sasapay_account_number: string | null;
+      sasapay_account_status: string | null;
+    }>(applicationLookupSql, [customerId, submissionId || null]).catch((error: unknown) => {
+      this.sasaPayLogger.logError('KYC_JOB_EVENT_APPLICATION_LOOKUP', error, {
+        jobUuid,
+        submissionId: submissionId || null,
+        sql: applicationLookupSql,
+      });
+      throw error;
+    });
     if (!application) {
       throw new Error(`Customer application was not found for SasaPay KYC job customer ${customerId}.`);
     }
@@ -1574,12 +1579,7 @@ export class SasaPayKycService {
     } = {},
     required = false,
   ) {
-    try {
-      let timeout: NodeJS.Timeout | undefined;
-      try {
-        await Promise.race([
-          this.db.query(
-            `INSERT INTO sasapay_kyc_submission_log (
+    const insertSql = `INSERT INTO sasapay_kyc_submission_log (
           customer_application_id,
           customer_applicant_detail_id,
           event_type,
@@ -1596,7 +1596,13 @@ export class SasaPayKycService {
           metadata,
           event_timestamp,
           created_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb, NOW(), NOW())`,
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb, NOW(), NOW())`;
+    try {
+      let timeout: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          this.db.query(
+            insertSql,
             [
               applicationId,
               applicantDetailId,
@@ -1625,6 +1631,10 @@ export class SasaPayKycService {
         if (timeout) clearTimeout(timeout);
       }
     } catch (error) {
+      this.sasaPayLogger.logError('KYC_SUBMISSION_EVENT_INSERT', error, {
+        eventType,
+        sql: insertSql,
+      });
       if (required) throw error;
       // Don't fail the operation if logging fails, but log the error
       console.error('[SASAPAY-KYC] Failed to log submission event:', error);

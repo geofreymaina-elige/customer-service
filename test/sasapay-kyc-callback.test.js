@@ -53,6 +53,33 @@ test('KYC upload accepts document_type and both compatibility aliases', async ()
   ]);
 });
 
+test('KYC job event lookup logs its SQL and PostgreSQL error context', async () => {
+  const databaseError = Object.assign(new Error('inconsistent types deduced for parameter $1'), {
+    code: '42P08',
+    position: '123',
+  });
+  const loggedErrors = [];
+  const service = Object.create(SasaPayKycService.prototype);
+  service.db = {
+    queryOne: async () => { throw databaseError; },
+  };
+  service.sasaPayLogger = {
+    logError: (...args) => loggedErrors.push(args),
+  };
+
+  await assert.rejects(
+    service.recordKycJobSubmission(10, 'job-uuid', '26749'),
+    (error) => error === databaseError,
+  );
+
+  assert.equal(loggedErrors.length, 1);
+  assert.equal(loggedErrors[0][0], 'KYC_JOB_EVENT_APPLICATION_LOOKUP');
+  assert.equal(loggedErrors[0][1], databaseError);
+  assert.equal(loggedErrors[0][2].jobUuid, 'job-uuid');
+  assert.match(loggedErrors[0][2].sql, /WHERE ca\.customer_id = \$1/);
+  assert.equal(loggedErrors[0][2].sql.includes('26749'), false);
+});
+
 test('duplicate KYC image upload returns the standard success data shape', async () => {
   const service = Object.create(SasaPayKycService.prototype);
   service.ensureEnabled = () => {};

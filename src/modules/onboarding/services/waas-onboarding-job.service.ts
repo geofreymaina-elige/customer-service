@@ -58,6 +58,20 @@ export class WaasOnboardingJobService {
     );
   }
 
+  private logDatabaseQueryError(stage: string, sql: string, error: unknown): void {
+    const databaseError = error && typeof error === 'object'
+      ? error as { code?: string; position?: string; message?: string }
+      : {};
+    this.logger.error(
+      `[${stage}] Database query failed: ${JSON.stringify({
+        code: databaseError.code,
+        position: databaseError.position,
+        message: databaseError.message || String(error),
+        sql,
+      })}`,
+    );
+  }
+
   private readonly astppImagesBaseUrl: string;
 
   constructor(
@@ -752,7 +766,7 @@ export class WaasOnboardingJobService {
       throw new Error('SasaPay KYC feature is disabled for this submission job.');
     }
 
-    const sasaPayImageResult = await this.db.query(
+    const sasaPayImageLookupSql =
       `SELECT cad.id::text AS submission_id, ca.id AS customer_application_id,
               cad.required_documents, cad.images
        FROM customer_applicant_details cad
@@ -772,13 +786,17 @@ export class WaasOnboardingJobService {
              WHERE image.value->>'type' = required.document_type
            )
          )
-       ORDER BY cad.updated_at DESC`,
-      [
+       ORDER BY cad.updated_at DESC`;
+    const sasaPayImageResult = await this.db
+      .query(sasaPayImageLookupSql, [
         payload.customerId,
         this.config.get<boolean>('sasapay.kycEnabled') === true,
         payload.submissionId || null,
-      ],
-    );
+      ])
+      .catch((error: unknown) => {
+        this.logDatabaseQueryError('STEP 2 SasaPay image lookup', sasaPayImageLookupSql, error);
+        throw error;
+      });
     const sasaPayImageRows = sasaPayImageResult.rows;
     if (sasaPayImageRows.length) {
       const submission = sasaPayImageRows[0];
