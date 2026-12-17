@@ -27,6 +27,29 @@ test('SasaPay provider response logs redact nested access tokens', () => {
   assert.equal(consoleLogs.some((message) => message.includes('[REDACTED]')), true);
 });
 
+test('SasaPay KYC request, response, and errors retain correlation metadata', () => {
+  const entries = [];
+  const service = Object.create(SasaPayWaasService.prototype);
+  service.sasaPayLogger = {
+    sanitizePayload: (payload) => payload,
+    logRequest: (...args) => entries.push({ type: 'request', args }),
+    logResponse: (...args) => entries.push({ type: 'response', args }),
+    logError: (...args) => entries.push({ type: 'error', args }),
+  };
+  service.logger = { log: () => {}, error: () => {} };
+  const metadata = { jobUuid: 'job-uuid-1', submissionId: '26749' };
+  const url = 'https://sasapay.example.test/api/v2/waas/personal-onboarding/kyc/';
+
+  service.logProviderRequest('POST', url, { documents: '[FILE]' }, metadata);
+  service.logProviderResponse(url, 200, { status: true }, metadata);
+  service.logProviderError(new Error('timeout of 30000ms exceeded'), url, metadata);
+
+  assert.deepEqual(
+    entries.map(({ args }) => args[args.length - 1]),
+    [metadata, metadata, metadata],
+  );
+});
+
 test('SasaPay error logs redact access tokens in provider response data', () => {
   const logger = new SasaPayLogger();
   const entries = [];

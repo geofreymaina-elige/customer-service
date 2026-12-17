@@ -305,7 +305,8 @@ export class SasaPayWaasService {
     customerMobileNumber: string,
     frontImagePath: string | null | undefined,
     backImagePath: string | null | undefined,
-    selfieImagePath: string | null | undefined
+    selfieImagePath: string | null | undefined,
+    logMetadata?: Record<string, unknown>,
   ): Promise<{
     status: boolean;
     responseCode: string;
@@ -334,22 +335,22 @@ export class SasaPayWaasService {
         documentImageFront: frontImagePath ? '[FILE]' : undefined,
         documentImageBack: backImagePath ? '[FILE]' : undefined,
         passportSizePhoto: selfieImagePath ? '[FILE]' : undefined,
-      });
+      }, logMetadata);
       const response = await axios.post(url, formData, {
         headers: {
           Authorization: `Bearer ${token}`,
           ...formData.getHeaders(),
         },
-        timeout: 30000,
+        timeout: 5 * 60 * 1000,
       });
-      this.logProviderResponse(url, response.status, response.data);
+      this.logProviderResponse(url, response.status, response.data, logMetadata);
 
       return response.data;
     }, () => ({
       status: true,
       responseCode: '0',
       message: 'Documents uploaded successfully.',
-    }));
+    }), logMetadata);
   }
 
   async getCustomerDetails(accountNumber: string, countryCode = ''): Promise<SasaPayCustomerDetails> {
@@ -462,36 +463,53 @@ export class SasaPayWaasService {
     }));
   }
 
-  private logProviderRequest(method: string, url: string, payload?: unknown): void {
+  private logProviderRequest(
+    method: string,
+    url: string,
+    payload?: unknown,
+    metadata?: Record<string, unknown>,
+  ): void {
     const operation = this.extractOperationFromUrl(url);
     const safePayload = this.sasaPayLogger.sanitizePayload(payload);
-    this.sasaPayLogger.logRequest(operation, method, url, safePayload);
+    this.sasaPayLogger.logRequest(operation, method, url, safePayload, metadata);
     
     // Also log to standard logger for console visibility
     const payloadLog = safePayload === undefined ? '' : `: ${this.formatLogData(safePayload)}`;
-    this.logger.log(`[SASAPAY] Request ${method} ${url}${payloadLog}`);
+    const metadataLog = metadata ? ` [${this.formatLogData(metadata)}]` : '';
+    this.logger.log(`[SASAPAY] Request ${method} ${url}${metadataLog}${payloadLog}`);
   }
 
-  private logProviderResponse(url: string, status: number, data: unknown): void {
+  private logProviderResponse(
+    url: string,
+    status: number,
+    data: unknown,
+    metadata?: Record<string, unknown>,
+  ): void {
     const operation = this.extractOperationFromUrl(url);
     const safeData = this.sasaPayLogger.sanitizePayload(data);
-    this.sasaPayLogger.logResponse(operation, url, status, safeData);
+    this.sasaPayLogger.logResponse(operation, url, status, safeData, metadata);
     
     // Also log to standard logger for console visibility
-    this.logger.log(`[SASAPAY] Response ${status} ${url}: ${this.formatLogData(safeData)}`);
+    const metadataLog = metadata ? ` [${this.formatLogData(metadata)}]` : '';
+    this.logger.log(`[SASAPAY] Response ${status} ${url}${metadataLog}: ${this.formatLogData(safeData)}`);
   }
 
-  private logProviderError(error: any, fallbackUrl?: string): void {
+  private logProviderError(
+    error: any,
+    fallbackUrl?: string,
+    metadata?: Record<string, unknown>,
+  ): void {
     const url = error?.config?.url || fallbackUrl || 'unknown URL';
     const status = error?.response?.status || 'NO_STATUS';
     const data = error?.response?.data ?? { message: error?.message || 'Unknown provider error' };
     const safeData = this.sasaPayLogger.sanitizePayload(data);
     const operation = this.extractOperationFromUrl(url);
     
-    this.sasaPayLogger.logError(operation, error);
+    this.sasaPayLogger.logError(operation, error, metadata);
     
     // Also log to standard logger for console visibility
-    this.logger.error(`[SASAPAY] Response ${status} ${url}: ${this.formatLogData(safeData)}`);
+    const metadataLog = metadata ? ` [${this.formatLogData(metadata)}]` : '';
+    this.logger.error(`[SASAPAY] Response ${status} ${url}${metadataLog}: ${this.formatLogData(safeData)}`);
   }
 
   private formatLogData(data: unknown): string {
@@ -527,6 +545,7 @@ export class SasaPayWaasService {
   private async callSasaPayApi<T>(
     apiCall: (token: string) => Promise<T>,
     fallback: () => T,
+    errorMetadata?: Record<string, unknown>,
   ): Promise<T> {
     try {
       // Get cached or fresh token
@@ -550,7 +569,7 @@ export class SasaPayWaasService {
         throw error;
       }
     } catch (error) {
-      this.logProviderError(error);
+      this.logProviderError(error, undefined, errorMetadata);
 
       throw error;
     }

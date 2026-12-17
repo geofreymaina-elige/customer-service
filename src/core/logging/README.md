@@ -92,18 +92,27 @@ cat logs/sasapay/sasapay-2026-10-05.jsonl | jq 'select(.error != null)'
 cat logs/sasapay/sasapay-2026-10-05.jsonl | jq 'select(.customerId == 12345)'
 ```
 
-#### 5. Show only failed requests (4xx, 5xx)
+#### 5. Follow a KYC upload by job or submission ID
+The KYC upload request, provider response, and errors include the same correlation metadata:
+```bash
+jq --arg job "job-uuid-1" 'select(.metadata.jobUuid == $job)' logs/sasapay/sasapay-2026-12-17.jsonl | jq -s 'sort_by(.timestamp)'
+jq --arg submission "26749" 'select(.metadata.submissionId == $submission)' logs/sasapay/sasapay-2026-12-17.jsonl | jq -s 'sort_by(.timestamp)'
+```
+
+If the provider request times out, there may be no response entry; find the matching error entry by the same `jobUuid` or `submissionId`.
+
+#### 6. Show only failed requests (4xx, 5xx)
 ```bash
 cat logs/sasapay/sasapay-2026-10-05.jsonl | jq 'select(.statusCode >= 400)'
 ```
 
-#### 6. Extract specific fields
+#### 7. Extract specific fields
 ```bash
 # Show operation, timestamp, and status code
 cat logs/sasapay/sasapay-2026-10-05.jsonl | jq '{operation, timestamp, statusCode}'
 ```
 
-#### 7. Count operations by type
+#### 8. Count operations by type
 ```bash
 cat logs/sasapay/sasapay-2026-10-05.jsonl | jq -r '.operation' | sort | uniq -c
 ```

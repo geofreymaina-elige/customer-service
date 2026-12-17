@@ -1045,6 +1045,14 @@ export class WaasOnboardingJobService {
         state.images.front,
         state.images.back,
         state.images.selfie,
+        {
+          customerId: payload.customerId,
+          applicationId: payload.applicationId,
+          submissionId: state.images.submissionId,
+          jobUuid,
+          jobType,
+          documentTypes: requiredDocuments,
+        },
       );
       uploadResponseCode = uploadResult.responseCode;
       uploadResponseMessage = uploadResult.message;

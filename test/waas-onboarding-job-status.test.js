@@ -10,6 +10,7 @@ const { WaasOnboardingJobService } = require('../dist/src/modules/onboarding/ser
 function createService(accountStatus = 'AWAITING_APPROVAL') {
   const queries = [];
   const customerDetailsLookups = [];
+  const kycUploadCalls = [];
   const kycAuditEvents = [];
   const auditLogs = [];
   const logMessages = [];
@@ -26,7 +27,10 @@ function createService(accountStatus = 'AWAITING_APPROVAL') {
     },
   };
   service.sasapayWaas = {
-    uploadKycDocuments: async () => ({ status: true }),
+    uploadKycDocuments: async (...args) => {
+      kycUploadCalls.push(args);
+      return { status: true };
+    },
     getCustomerDetails: async (...args) => {
       customerDetailsLookups.push(args);
       return {
@@ -41,7 +45,7 @@ function createService(accountStatus = 'AWAITING_APPROVAL') {
   service.writeAuditLog = async (...args) => { auditLogs.push(args); };
   service.logger = { log: (...args) => logMessages.push(args), warn: () => {} };
 
-  return { queries, customerDetailsLookups, kycAuditEvents, auditLogs, logMessages, service };
+  return { queries, customerDetailsLookups, kycUploadCalls, kycAuditEvents, auditLogs, logMessages, service };
 }
 
 function makeState(submissionId) {
@@ -248,12 +252,23 @@ test('legacy KYC upload flags the application when SasaPay still requires KYC do
 });
 
 test('submission KYC upload moves the parent SasaPay account to awaiting approval', async () => {
-  const { queries, customerDetailsLookups, kycAuditEvents, service } = createService();
+  const { queries, customerDetailsLookups, kycUploadCalls, kycAuditEvents, service } = createService();
 
   await service.step3_UploadKycToSasaPay(
-    { customerId: 916 },
+    { customerId: 916, applicationId: 42 },
     makeState('submission-1'),
+    'job-uuid-1',
+    'sasapay_kyc_submission_upload',
   );
+
+  assert.deepEqual(kycUploadCalls[0][4], {
+    customerId: 916,
+    applicationId: 42,
+    submissionId: 'submission-1',
+    jobUuid: 'job-uuid-1',
+    jobType: 'sasapay_kyc_submission_upload',
+    documentTypes: ['document_front', 'document_back', 'selfie'],
+  });
 
   const accountUpdate = queries.find(({ sql }) =>
     sql.includes('UPDATE customer_applications') && sql.includes('sasapay_account_status = $1'),
