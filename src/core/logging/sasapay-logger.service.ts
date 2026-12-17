@@ -235,6 +235,10 @@ export class SasaPayLogger {
         ...(error as any).response?.data && { responseData: (error as any).response.data },
         ...(error as any).config?.url && { url: (error as any).config.url },
         ...(error as any).config?.method && { method: (error as any).config.method },
+        ...(error as any).code && { code: (error as any).code },
+        ...(typeof (error as any).config?.timeout === 'number' && {
+          timeoutMs: (error as any).config.timeout,
+        }),
       };
     }
 

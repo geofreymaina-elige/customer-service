@@ -329,19 +329,20 @@ export class SasaPayWaasService {
       }
 
       const url = `${this.baseUrl}/api/v2/waas/personal-onboarding/kyc/`;
+      const timeoutMs = 5 * 60 * 1000;
       this.logProviderRequest('POST', url, {
         merchantCode: this.merchantCode,
         customerMobileNumber: '[REDACTED]',
         documentImageFront: frontImagePath ? '[FILE]' : undefined,
         documentImageBack: backImagePath ? '[FILE]' : undefined,
         passportSizePhoto: selfieImagePath ? '[FILE]' : undefined,
-      }, logMetadata);
+      }, logMetadata, timeoutMs);
       const response = await axios.post(url, formData, {
         headers: {
           Authorization: `Bearer ${token}`,
           ...formData.getHeaders(),
         },
-        timeout: 5 * 60 * 1000,
+        timeout: timeoutMs,
       });
       this.logProviderResponse(url, response.status, response.data, logMetadata);
 
@@ -468,14 +469,18 @@ export class SasaPayWaasService {
     url: string,
     payload?: unknown,
     metadata?: Record<string, unknown>,
+    timeoutMs?: number,
   ): void {
     const operation = this.extractOperationFromUrl(url);
     const safePayload = this.sasaPayLogger.sanitizePayload(payload);
-    this.sasaPayLogger.logRequest(operation, method, url, safePayload, metadata);
+    const requestMetadata = timeoutMs === undefined
+      ? metadata
+      : { ...metadata, timeoutMs };
+    this.sasaPayLogger.logRequest(operation, method, url, safePayload, requestMetadata);
     
     // Also log to standard logger for console visibility
     const payloadLog = safePayload === undefined ? '' : `: ${this.formatLogData(safePayload)}`;
-    const metadataLog = metadata ? ` [${this.formatLogData(metadata)}]` : '';
+    const metadataLog = requestMetadata ? ` [${this.formatLogData(requestMetadata)}]` : '';
     this.logger.log(`[SASAPAY] Request ${method} ${url}${metadataLog}${payloadLog}`);
   }
 
@@ -504,12 +509,17 @@ export class SasaPayWaasService {
     const data = error?.response?.data ?? { message: error?.message || 'Unknown provider error' };
     const safeData = this.sasaPayLogger.sanitizePayload(data);
     const operation = this.extractOperationFromUrl(url);
+    const timeoutMs = error?.config?.timeout;
+    const errorCode = error?.code || 'UNKNOWN';
     
     this.sasaPayLogger.logError(operation, error, metadata);
     
     // Also log to standard logger for console visibility
     const metadataLog = metadata ? ` [${this.formatLogData(metadata)}]` : '';
-    this.logger.error(`[SASAPAY] Response ${status} ${url}${metadataLog}: ${this.formatLogData(safeData)}`);
+    const timeoutLog = typeof timeoutMs === 'number' ? `${timeoutMs}ms` : 'unknown';
+    this.logger.error(
+      `[SASAPAY] Response ${status} ${url} [code=${errorCode}, timeout=${timeoutLog}]${metadataLog}: ${this.formatLogData(safeData)}`,
+    );
   }
 
   private formatLogData(data: unknown): string {

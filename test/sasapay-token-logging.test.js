@@ -36,18 +36,23 @@ test('SasaPay KYC request, response, and errors retain correlation metadata', ()
     logResponse: (...args) => entries.push({ type: 'response', args }),
     logError: (...args) => entries.push({ type: 'error', args }),
   };
-  service.logger = { log: () => {}, error: () => {} };
+  const errorLogs = [];
+  service.logger = { log: () => {}, error: (message) => errorLogs.push(message) };
   const metadata = { jobUuid: 'job-uuid-1', submissionId: '26749' };
   const url = 'https://sasapay.example.test/api/v2/waas/personal-onboarding/kyc/';
 
-  service.logProviderRequest('POST', url, { documents: '[FILE]' }, metadata);
+  service.logProviderRequest('POST', url, { documents: '[FILE]' }, metadata, 300000);
   service.logProviderResponse(url, 200, { status: true }, metadata);
-  service.logProviderError(new Error('timeout of 30000ms exceeded'), url, metadata);
+  service.logProviderError(Object.assign(new Error('timeout of 30000ms exceeded'), {
+    code: 'ECONNABORTED',
+    config: { url, method: 'post', timeout: 30000 },
+  }), url, metadata);
 
   assert.deepEqual(
     entries.map(({ args }) => args[args.length - 1]),
-    [metadata, metadata, metadata],
+    [{ ...metadata, timeoutMs: 300000 }, metadata, metadata],
   );
+  assert.match(errorLogs[0], /code=ECONNABORTED, timeout=30000ms/);
 });
 
 test('SasaPay error logs redact access tokens in provider response data', () => {
@@ -60,6 +65,12 @@ test('SasaPay error logs redact access tokens in provider response data', () => 
 
   try {
     const error = Object.assign(new Error('Provider request failed'), {
+      code: 'ECONNABORTED',
+      config: {
+        url: 'https://sasapay.example.test/api/v2/waas/personal-onboarding/kyc/',
+        method: 'post',
+        timeout: 30000,
+      },
       response: {
         status: 500,
         data: { details: { access_token: 'sensitive-access-token' } },
@@ -73,6 +84,7 @@ test('SasaPay error logs redact access tokens in provider response data', () => 
   assert.equal(JSON.stringify(entries).includes('sensitive-access-token'), false);
   assert.equal(JSON.stringify(consoleErrors).includes('sensitive-access-token'), false);
   assert.equal(JSON.stringify(entries).includes('[REDACTED]'), true);
+  assert.equal(JSON.stringify(entries).includes('"timeoutMs":30000'), true);
 });
 
 test('incoming KYC upload logs document type and file metadata without filenames or image contents', () => {
