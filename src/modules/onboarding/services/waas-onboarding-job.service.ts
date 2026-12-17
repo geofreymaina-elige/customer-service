@@ -72,6 +72,30 @@ export class WaasOnboardingJobService {
     );
   }
 
+  private async updateSasaPayAccountStatus(
+    customerId: number,
+    accountNumber: string,
+    accountStatus: string,
+  ): Promise<void> {
+    const sql = `UPDATE customer_applications
+       SET sasapay_account_status = $1::varchar,
+           kyc_status = CASE $1::varchar
+             WHEN 'ACTIVE' THEN 'approved'
+             WHEN 'AWAITING_KYC_UPLOAD' THEN 'requires_kyc_upload'
+             WHEN 'AWAITING_APPROVAL' THEN 'pending'
+             WHEN 'REJECTED' THEN 'pending'
+             ELSE kyc_status
+           END,
+           updated_at = NOW()
+       WHERE customer_id = $2
+         AND sasapay_account_number = $3`;
+
+    await this.db.query(sql, [accountStatus, customerId, accountNumber]).catch((error: unknown) => {
+      this.logDatabaseQueryError('STEP 3 SasaPay account status update', sql, error);
+      throw error;
+    });
+  }
+
   private readonly astppImagesBaseUrl: string;
 
   constructor(
@@ -1079,6 +1103,7 @@ export class WaasOnboardingJobService {
     let customerDetailsResponseCode: unknown;
     let customerDetailsMessage: string | undefined;
     let failureStage = 'audit';
+    let uploadRequestStarted = false;
     try {
       await this.sasaPayKyc.recordKycJobEvent(
         payload.customerId,
@@ -1117,6 +1142,9 @@ export class WaasOnboardingJobService {
           jobType,
           documentTypes: requiredDocuments,
         },
+        () => {
+          uploadRequestStarted = true;
+        },
       );
       uploadResponseCode = uploadResult.responseCode;
       uploadResponseMessage = uploadResult.message;
@@ -1141,24 +1169,11 @@ export class WaasOnboardingJobService {
       accountStatus = returnedAccountStatus;
 
       failureStage = 'application_status_update';
-      const applicationStatusUpdateSql = `UPDATE customer_applications
-         SET sasapay_account_status = $1::varchar,
-             kyc_status = CASE $1::varchar
-               WHEN 'ACTIVE' THEN 'approved'
-               WHEN 'AWAITING_KYC_UPLOAD' THEN 'requires_kyc_upload'
-               WHEN 'AWAITING_APPROVAL' THEN 'pending'
-               ELSE kyc_status
-             END,
-             updated_at = NOW()
-         WHERE customer_id = $2
-           AND sasapay_account_number = $3`;
-      await this.db.query(
-        applicationStatusUpdateSql,
-        [accountStatus, payload.customerId, customer.sasapay_account_number],
-      ).catch((error: unknown) => {
-        this.logDatabaseQueryError('STEP 3 application status update', applicationStatusUpdateSql, error);
-        throw error;
-      });
+      await this.updateSasaPayAccountStatus(
+        payload.customerId,
+        customer.sasapay_account_number,
+        accountStatus,
+      );
 
       failureStage = 'audit';
       await this.sasaPayKyc.recordKycJobEvent(
@@ -1193,6 +1208,39 @@ export class WaasOnboardingJobService {
         accountNumber: customer.sasapay_account_number,
       });
     } catch (error) {
+      if (state.images.submissionId && uploadRequestStarted) {
+        try {
+          const customerDetails = await this.sasapayWaas.getCustomerDetails(
+            customer.sasapay_account_number,
+            countryCode,
+          );
+          customerDetailsResponseCode = customerDetails.responseCode;
+          customerDetailsMessage = customerDetails.message;
+          const returnedAccountStatus = customerDetails.data?.profile?.account_status;
+          if (!customerDetails.status || !returnedAccountStatus) {
+            throw new Error(
+              `SasaPay customer-details response did not include an account status for customer ${payload.customerId}.`,
+            );
+          }
+
+          accountStatus = returnedAccountStatus;
+          await this.updateSasaPayAccountStatus(
+            payload.customerId,
+            customer.sasapay_account_number,
+            accountStatus,
+          );
+          this.logger.log(
+            `[STEP 3] Reconciled SasaPay account status after KYC upload request for customer ${payload.customerId}: ${accountStatus}`,
+          );
+        } catch (syncError) {
+          this.logger.error(
+            `[STEP 3] Could not reconcile SasaPay account status after KYC upload request for customer ${payload.customerId}: ${
+              syncError instanceof Error ? syncError.message : String(syncError)
+            }`,
+          );
+        }
+      }
+
       this.logger.warn(
         '[STEP 3] SasaPay KYC upload or status synchronization failed; staged files retained for retry.',
       );

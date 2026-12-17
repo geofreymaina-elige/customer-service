@@ -307,6 +307,7 @@ export class SasaPayWaasService {
     backImagePath: string | null | undefined,
     selfieImagePath: string | null | undefined,
     logMetadata?: Record<string, unknown>,
+    onRequestStarted?: () => void,
   ): Promise<{
     status: boolean;
     responseCode: string;
@@ -337,6 +338,7 @@ export class SasaPayWaasService {
         documentImageBack: backImagePath ? '[FILE]' : undefined,
         passportSizePhoto: selfieImagePath ? '[FILE]' : undefined,
       }, logMetadata, timeoutMs);
+      onRequestStarted?.();
       const response = await axios.post(url, formData, {
         headers: {
           Authorization: `Bearer ${token}`,

@@ -425,6 +425,84 @@ test('submission KYC upload moves the parent SasaPay account to awaiting approva
   ]);
 });
 
+test('reconciles account status after the KYC upload request times out', async () => {
+  const { queries, customerDetailsLookups, service } = createService();
+  const timeoutError = Object.assign(new Error('timeout of 300000ms exceeded'), {
+    code: 'ECONNABORTED',
+  });
+  service.sasapayWaas.uploadKycDocuments = async (...args) => {
+    args[5]();
+    throw timeoutError;
+  };
+  service.sasapayWaas.getCustomerDetails = async (...args) => {
+    customerDetailsLookups.push(args);
+    return {
+      status: true,
+      responseCode: '0',
+      message: 'Client profile',
+      data: { profile: { account_status: 'REJECTED' } },
+    };
+  };
+
+  await assert.rejects(
+    service.step3_UploadKycToSasaPay(
+      { customerId: 916, applicationId: 42 },
+      makeState('submission-1'),
+      'job-uuid-1',
+      'sasapay_kyc_submission_upload',
+    ),
+    (error) => error === timeoutError,
+  );
+
+  const statusUpdate = queries.find(({ sql }) =>
+    sql.includes('UPDATE customer_applications') && sql.includes('sasapay_account_status = $1::varchar'),
+  );
+  assert.ok(statusUpdate);
+  assert.match(statusUpdate.sql, /WHEN 'REJECTED' THEN 'pending'/);
+  assert.deepEqual(statusUpdate.params, ['REJECTED', 916, '2130019']);
+  assert.deepEqual(customerDetailsLookups, [['2130019', '254']]);
+});
+
+test('does not reconcile account status when the KYC upload request never starts', async () => {
+  const { queries, customerDetailsLookups, service } = createService();
+  service.sasapayWaas.uploadKycDocuments = async () => {
+    throw new Error('SasaPay authentication failed before KYC request');
+  };
+
+  await assert.rejects(
+    service.step3_UploadKycToSasaPay(
+      { customerId: 916, applicationId: 42 },
+      makeState('submission-1'),
+      'job-uuid-1',
+      'sasapay_kyc_submission_upload',
+    ),
+    /SasaPay authentication failed before KYC request/,
+  );
+
+  assert.equal(queries.some(({ sql }) => sql.includes('sasapay_account_status = $1::varchar')), false);
+  assert.deepEqual(customerDetailsLookups, []);
+});
+
+test('does not reconcile legacy KYC uploads without a SasaPay submission ID', async () => {
+  const { queries, customerDetailsLookups, service } = createService();
+  service.sasapayWaas.uploadKycDocuments = async (...args) => {
+    args[5]();
+    throw new Error('timeout of 300000ms exceeded');
+  };
+
+  await assert.rejects(
+    service.step3_UploadKycToSasaPay(
+      { customerId: 916 },
+      makeState(undefined),
+      'job-uuid-1',
+    ),
+    /timeout of 300000ms exceeded/,
+  );
+
+  assert.equal(queries.some(({ sql }) => sql.includes('sasapay_account_status = $1::varchar')), false);
+  assert.deepEqual(customerDetailsLookups, []);
+});
+
 test('logs the status-update SQL and PostgreSQL position when the KYC upload update fails', async () => {
   const { service } = createService();
   const databaseError = Object.assign(new Error('inconsistent types deduced for parameter $1'), {
@@ -450,7 +528,7 @@ test('logs the status-update SQL and PostgreSQL position when the KYC upload upd
   );
 
   assert.equal(errorLogs.length, 1);
-  assert.match(errorLogs[0], /STEP 3 application status update/);
+  assert.match(errorLogs[0], /STEP 3 SasaPay account status update/);
   assert.match(errorLogs[0], /"code":"42P08"/);
   assert.match(errorLogs[0], /"position":"78"/);
   assert.match(errorLogs[0], /sasapay_account_status = \$1::varchar/);
