@@ -413,16 +413,47 @@ test('submission KYC upload moves the parent SasaPay account to awaiting approva
   });
 
   const accountUpdate = queries.find(({ sql }) =>
-    sql.includes('UPDATE customer_applications') && sql.includes('sasapay_account_status = $1'),
+    sql.includes('UPDATE customer_applications') && sql.includes('sasapay_account_status = $1::varchar'),
   );
   assert.ok(accountUpdate);
-  assert.match(accountUpdate.sql, /kyc_status = CASE \$1/);
+  assert.match(accountUpdate.sql, /kyc_status = CASE \$1::varchar/);
   assert.deepEqual(accountUpdate.params, ['AWAITING_APPROVAL', 916, '2130019']);
   assert.deepEqual(customerDetailsLookups, [['2130019', '254']]);
   assert.deepEqual(kycAuditEvents.map(([, eventType]) => eventType), [
     'psp_upload_started',
     'psp_upload_succeeded',
   ]);
+});
+
+test('logs the status-update SQL and PostgreSQL position when the KYC upload update fails', async () => {
+  const { service } = createService();
+  const databaseError = Object.assign(new Error('inconsistent types deduced for parameter $1'), {
+    code: '42P08',
+    position: '78',
+  });
+  const errorLogs = [];
+  service.logger.error = (message) => errorLogs.push(message);
+  const query = service.db.query;
+  service.db.query = async (sql, params) => {
+    if (sql.includes('SET sasapay_account_status')) throw databaseError;
+    return query(sql, params);
+  };
+
+  await assert.rejects(
+    service.step3_UploadKycToSasaPay(
+      { customerId: 916, applicationId: 42 },
+      makeState('submission-1'),
+      'job-uuid-1',
+      'sasapay_kyc_submission_upload',
+    ),
+    (error) => error === databaseError,
+  );
+
+  assert.equal(errorLogs.length, 1);
+  assert.match(errorLogs[0], /STEP 3 application status update/);
+  assert.match(errorLogs[0], /"code":"42P08"/);
+  assert.match(errorLogs[0], /"position":"78"/);
+  assert.match(errorLogs[0], /sasapay_account_status = \$1::varchar/);
 });
 
 test('failed SasaPay upload appends a failure event with response details', async () => {

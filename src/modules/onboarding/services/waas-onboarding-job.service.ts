@@ -1141,10 +1141,9 @@ export class WaasOnboardingJobService {
       accountStatus = returnedAccountStatus;
 
       failureStage = 'application_status_update';
-      await this.db.query(
-        `UPDATE customer_applications
-         SET sasapay_account_status = $1,
-             kyc_status = CASE $1
+      const applicationStatusUpdateSql = `UPDATE customer_applications
+         SET sasapay_account_status = $1::varchar,
+             kyc_status = CASE $1::varchar
                WHEN 'ACTIVE' THEN 'approved'
                WHEN 'AWAITING_KYC_UPLOAD' THEN 'requires_kyc_upload'
                WHEN 'AWAITING_APPROVAL' THEN 'pending'
@@ -1152,9 +1151,14 @@ export class WaasOnboardingJobService {
              END,
              updated_at = NOW()
          WHERE customer_id = $2
-           AND sasapay_account_number = $3`,
+           AND sasapay_account_number = $3`;
+      await this.db.query(
+        applicationStatusUpdateSql,
         [accountStatus, payload.customerId, customer.sasapay_account_number],
-      );
+      ).catch((error: unknown) => {
+        this.logDatabaseQueryError('STEP 3 application status update', applicationStatusUpdateSql, error);
+        throw error;
+      });
 
       failureStage = 'audit';
       await this.sasaPayKyc.recordKycJobEvent(
