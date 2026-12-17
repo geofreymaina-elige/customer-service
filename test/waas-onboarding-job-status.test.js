@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { test } = require('node:test');
 const { WaasOnboardingJobService } = require('../dist/src/modules/onboarding/services/waas-onboarding-job.service.js');
 
@@ -171,6 +172,45 @@ test('logs the SasaPay image lookup SQL and PostgreSQL error location without pa
   assert.match(errorLogs[0], /"position":"456"/);
   assert.match(errorLogs[0], /"sql":"SELECT cad\.id::text AS submission_id/);
   assert.equal(errorLogs[0].includes('26749'), false);
+});
+
+test('logs the exact SasaPay image files the worker cannot access', async () => {
+  const filenames = {
+    document_front: `${randomUUID()}.jpg`,
+    document_back: `${randomUUID()}.jpg`,
+    selfie: `${randomUUID()}.jpg`,
+  };
+  const errorLogs = [];
+  const service = Object.create(WaasOnboardingJobService.prototype);
+  service.config = { get: () => true };
+  service.logger = {
+    log: () => {},
+    error: (message) => errorLogs.push(message),
+  };
+  service.db = {
+    query: async () => ({
+      rows: [{
+        submission_id: '26749',
+        customer_application_id: 1,
+        required_documents: ['document_front', 'document_back', 'selfie'],
+        images: Object.entries(filenames).map(([type, filename]) => ({ type, filename })),
+      }],
+    }),
+  };
+
+  await assert.rejects(
+    service.step2_FetchKycImagesViaHttp(
+      { customerId: 10, astppId: 836, applicationId: 1, submissionId: '26749' },
+      { step: 'fetch_images' },
+    ),
+    /Required images for SasaPay submission 26749 are unavailable/,
+  );
+
+  assert.equal(errorLogs.length, 1);
+  assert.match(errorLogs[0], /ENOENT/);
+  for (const filename of Object.values(filenames)) {
+    assert.ok(errorLogs[0].includes(filename));
+  }
 });
 
 test('does not combine wallet images with primary KYC images for SasaPay transfer', async () => {

@@ -808,7 +808,6 @@ export class WaasOnboardingJobService {
         String(submission.customer_application_id),
       );
       const images: Record<string, string> = {};
-      let filesAvailable = true;
 
       for (const image of (Array.isArray(submission.images) ? submission.images : [])) {
         if (
@@ -834,6 +833,12 @@ export class WaasOnboardingJobService {
         images[imageKey] = imagePath;
       }
 
+      const unavailableImages: Array<{
+        documentType: string;
+        path?: string;
+        reason: string;
+        code?: string;
+      }> = [];
       for (const documentType of requiredDocuments) {
         const imageKey = documentType === 'document_front'
           ? 'front'
@@ -841,15 +846,33 @@ export class WaasOnboardingJobService {
             ? 'back'
             : 'selfie';
         if (!images[imageKey]) {
-          filesAvailable = false;
-          break;
+          unavailableImages.push({
+            documentType,
+            reason: 'No matching image filename was found in the submission record.',
+          });
+          continue;
         }
         try {
           await fsPromises.access(images[imageKey]);
-        } catch {
-          filesAvailable = false;
-          break;
+        } catch (error) {
+          unavailableImages.push({
+            documentType,
+            path: images[imageKey],
+            reason: 'Image file is not accessible to the worker.',
+            code: (error as NodeJS.ErrnoException).code,
+          });
         }
+      }
+
+      const filesAvailable = unavailableImages.length === 0;
+      if (!filesAvailable) {
+        this.logger.error(
+          `[STEP 2] SasaPay submission image files are unavailable: ${JSON.stringify({
+            submissionId: submission.submission_id,
+            customerApplicationId: submission.customer_application_id,
+            unavailableImages,
+          })}`,
+        );
       }
 
       if (filesAvailable) {
@@ -868,6 +891,15 @@ export class WaasOnboardingJobService {
     }
 
     if (payload.submissionId) {
+      if (!sasaPayImageRows.length) {
+        this.logger.error(
+          `[STEP 2] No eligible SasaPay image record found: ${JSON.stringify({
+            customerId: payload.customerId,
+            submissionId: payload.submissionId,
+            requiredStatuses: ['approved_for_psp', 'processing_psp_upload'],
+          })}`,
+        );
+      }
       throw new Error(`Required images for SasaPay submission ${payload.submissionId} are unavailable.`);
     }
 

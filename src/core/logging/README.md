@@ -102,6 +102,7 @@ jq --arg submission "26749" 'select(.metadata.submissionId == $submission)' logs
 If the provider request times out, there may be no response entry; find the matching error entry by the same `jobUuid` or `submissionId`.
 
 Database errors while recording a KYC job event include the SQL statement, PostgreSQL error code, and error position in this JSONL log. The image lookup query logs the same diagnostics in the application logs. Bind parameter values are not logged.
+If the database row is found but staged files are missing or inaccessible, application logs include each affected document type, resolved file path, and filesystem error code.
 
 #### 6. Show only failed requests (4xx, 5xx)
 ```bash
