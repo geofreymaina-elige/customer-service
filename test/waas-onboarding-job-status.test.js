@@ -62,6 +62,33 @@ function makeState(submissionId) {
   };
 }
 
+function createOtpConfirmationService(sasaPaySubmission) {
+  const enqueuedJobs = [];
+  const service = Object.create(WaasOnboardingJobService.prototype);
+  service.db = {
+    queryOne: async (sql) => {
+      if (sql.includes('SELECT sasapay_account_number FROM customer_applications')) {
+        return { sasapay_account_number: null };
+      }
+      if (sql.includes("application_type = 'sasapay_kyc'")) {
+        return sasaPaySubmission;
+      }
+      throw new Error(`Unexpected queryOne SQL: ${sql}`);
+    },
+    query: async () => ({ rows: [] }),
+  };
+  service.jobService = {
+    enqueue: async (...args) => {
+      enqueuedJobs.push(args);
+      return 'legacy-kyc-job-uuid';
+    },
+  };
+  service.writeAuditLog = async () => {};
+  service.logger = { log: () => {}, warn: () => {} };
+
+  return { enqueuedJobs, service };
+}
+
 test('legacy passport KYC image transfer requires front and selfie but not back', async () => {
   const downloads = [];
   const service = Object.create(WaasOnboardingJobService.prototype);
@@ -106,6 +133,49 @@ test('legacy passport KYC image transfer requires front and selfie but not back'
   } finally {
     await fs.rm(temporaryDirectory, { recursive: true, force: true });
   }
+});
+
+test('OTP confirmation defers SasaPay images to the dedicated submission upload job', async () => {
+  const { enqueuedJobs, service } = createOtpConfirmationService({ id: 26749 });
+
+  await service.confirmOtpAndCreateWallet({
+    customerId: 10,
+    astppId: 836,
+    applicationId: 1,
+    requestId: 'request-1',
+    providerConfirmation: {
+      status: true,
+      message: 'Confirmed',
+      data: {
+        accountNumber: 'account-1',
+        accountStatus: 'AWAITING_KYC_UPLOAD',
+      },
+    },
+  });
+
+  assert.deepEqual(enqueuedJobs, []);
+});
+
+test('OTP confirmation keeps the legacy KYC upload job when no SasaPay submission exists', async () => {
+  const { enqueuedJobs, service } = createOtpConfirmationService(null);
+
+  await service.confirmOtpAndCreateWallet({
+    customerId: 10,
+    astppId: 836,
+    applicationId: 1,
+    requestId: 'request-1',
+    providerConfirmation: {
+      status: true,
+      message: 'Confirmed',
+      data: {
+        accountNumber: 'account-1',
+        accountStatus: 'AWAITING_KYC_UPLOAD',
+      },
+    },
+  });
+
+  assert.equal(enqueuedJobs.length, 1);
+  assert.equal(enqueuedJobs[0][0], 'sasapay_waas_kyc_upload');
 });
 
 test('does not fall back to ASTPP images when a SasaPay KYC submission exists', async () => {

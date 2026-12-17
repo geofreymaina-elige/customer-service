@@ -906,6 +906,13 @@ export class SasaPayKycService {
            AND cad.sasapay_submission_status = 'approved_for_psp'
            AND cad.required_documents IS NOT NULL
            AND CARDINALITY(cad.required_documents) > 0
+           AND ca.sasapay_account_number IS NOT NULL
+           AND EXISTS (
+             SELECT 1
+             FROM customer_wallets cw
+             WHERE cw.customer_id = ca.customer_id
+               AND cw.account_number = ca.sasapay_account_number
+           )
          ORDER BY cad.updated_at ASC
          FOR UPDATE OF cad SKIP LOCKED
          LIMIT 1`,

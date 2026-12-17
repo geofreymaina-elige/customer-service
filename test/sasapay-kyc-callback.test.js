@@ -462,6 +462,27 @@ test('KYC job submission is recorded in the SasaPay submission history', async (
   assert.equal(JSON.parse(inserts[1].params[13]).attempts, 3);
 });
 
+test('approved SasaPay upload queue waits for a wallet matching the SasaPay account', async () => {
+  const statements = [];
+  const service = Object.create(SasaPayKycService.prototype);
+  service.config = { get: () => true };
+  service.db = {
+    transaction: async (callback) => callback({
+      query: async (sql) => {
+        statements.push(sql);
+        return { rows: [] };
+      },
+    }),
+  };
+
+  await service.enqueueApprovedSubmission();
+
+  assert.equal(statements.length, 1);
+  assert.match(statements[0], /ca\.sasapay_account_number IS NOT NULL/);
+  assert.match(statements[0], /FROM customer_wallets cw/);
+  assert.match(statements[0], /cw\.account_number = ca\.sasapay_account_number/);
+});
+
 test('KYC upload timeline events append separate rows with their actual event types', async () => {
   const inserts = [];
   const service = Object.create(SasaPayKycService.prototype);

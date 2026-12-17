@@ -95,7 +95,7 @@ export class WaasOnboardingJobService {
    * 1. Double-check wallet doesn't already exist (idempotency)
    * 2. Call SasaPay OTP confirmation API
    * 3. Create wallet record based on accountStatus:
-   *    - AWAITING_KYC_UPLOAD → locked wallet, enqueue KYC upload job
+   *    - AWAITING_KYC_UPLOAD → locked wallet; enqueue legacy KYC upload only without a SasaPay submission
    *    - ACTIVE → active wallet
    *    - AWAITING_APPROVAL → locked wallet, no KYC job
    */
@@ -207,21 +207,35 @@ export class WaasOnboardingJobService {
         reason: 'Awaiting KYC upload',
       });
 
-      // Enqueue KYC image upload job
-      const kycJobUuid = await this.jobService.enqueue('sasapay_waas_kyc_upload', {
-        customerId,
-        astppId,
-        applicationId: null,
-      });
+      const sasaPaySubmission = await this.db.queryOne<{ id: number }>(
+        `SELECT id
+         FROM customer_applicant_details
+         WHERE customer_application_id = $1
+           AND application_type = 'sasapay_kyc'
+         LIMIT 1`,
+        [applicationId],
+      );
 
-      await this.writeAuditLog(customerId, 'SASAPAY_KYC_UPLOAD_JOB_QUEUED', {
-        requestId,
-        accountNumber,
-        jobUuid: kycJobUuid,
-        jobType: 'sasapay_waas_kyc_upload',
-      });
+      if (sasaPaySubmission) {
+        this.logger.log(
+          `[OTP CONFIRM JOB] SasaPay KYC submission ${sasaPaySubmission.id} will be queued by the submission upload worker.`,
+        );
+      } else {
+        const kycJobUuid = await this.jobService.enqueue('sasapay_waas_kyc_upload', {
+          customerId,
+          astppId,
+          applicationId: null,
+        });
 
-      this.logger.log(`[OTP CONFIRM JOB] Enqueued sasapay_waas_kyc_upload for customer ${customerId}`);
+        await this.writeAuditLog(customerId, 'SASAPAY_KYC_UPLOAD_JOB_QUEUED', {
+          requestId,
+          accountNumber,
+          jobUuid: kycJobUuid,
+          jobType: 'sasapay_waas_kyc_upload',
+        });
+
+        this.logger.log(`[OTP CONFIRM JOB] Enqueued sasapay_waas_kyc_upload for customer ${customerId}`);
+      }
 
     } else if (accountStatus === 'ACTIVE') {
       await this.db.query(
