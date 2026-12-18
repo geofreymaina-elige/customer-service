@@ -1,7 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { BadGatewayException, Injectable } from '@nestjs/common';
 import { DatabaseService } from '../../../core/database/database.service';
 import { MessageService } from '../../../core/messages/message.service';
 import { SasaPayKycService } from './sasapay-kyc.service';
+import { SasaPayWaasService } from './sasapay-waas.service';
 import { KycReadinessService } from './kyc-readiness.service';
 
 export type OnboardingNextAction =
@@ -25,21 +26,31 @@ export class OnboardingStatusService {
     private readonly db: DatabaseService,
     private readonly messages: MessageService,
     private readonly sasaPayKyc: SasaPayKycService,
+    private readonly sasaPayWaas: SasaPayWaasService,
   ) {}
 
   async getStatus(customerId: number) {
+    const applicationSql = `SELECT ca.id, ca.kyc_status, ca.sasapay_request_id,
+              ca.sasapay_account_number, ca.sasapay_account_status, ca.submitted_at,
+              ca.approved_at, ca.rejected_at, c.country_code
+       FROM customer_applications ca
+       LEFT JOIN customers c ON c.id = ca.customer_id
+       WHERE ca.customer_id = $1
+       ORDER BY ca.created_at DESC
+       LIMIT 1`;
+    let application = await this.db.queryOne(applicationSql, [customerId]);
+
+    if (
+      application?.sasapay_account_status === 'AWAITING_APPROVAL'
+      && application.sasapay_account_number
+    ) {
+      await this.refreshAwaitingSasaPayApproval(customerId, application);
+      application = await this.db.queryOne(applicationSql, [customerId]);
+    }
+
     const wallet = await this.db.queryOne(
       `SELECT id, uuid, account_number, currency, status, created_at
        FROM customer_wallets WHERE customer_id = $1`,
-      [customerId]
-    );
-
-    const application = await this.db.queryOne(
-      `SELECT id, kyc_status, sasapay_request_id, sasapay_account_number, sasapay_account_status, submitted_at, approved_at, rejected_at
-       FROM customer_applications
-       WHERE customer_id = $1
-       ORDER BY created_at DESC
-       LIMIT 1`,
       [customerId]
     );
 
@@ -237,6 +248,116 @@ export class OnboardingStatusService {
       requiredDocuments,
       nextAction,
     };
+  }
+
+  private async refreshAwaitingSasaPayApproval(
+    customerId: number,
+    application: {
+      id: number;
+      sasapay_account_number: string;
+      country_code?: string | null;
+    },
+  ): Promise<void> {
+    const response = await this.sasaPayWaas.getCustomerDetails(
+      String(application.sasapay_account_number),
+      application.country_code || '',
+    );
+    const returnedStatus = response.data?.profile?.account_status?.trim().toUpperCase();
+    const supportedStatuses = ['ACTIVE', 'AWAITING_APPROVAL', 'AWAITING_KYC_UPLOAD', 'REJECTED'];
+    if (!response.status || !returnedStatus || !supportedStatuses.includes(returnedStatus)) {
+      throw new BadGatewayException('SasaPay did not return a supported customer account status.');
+    }
+
+    if (returnedStatus === 'AWAITING_APPROVAL') return;
+
+    const rejectionReason = null;
+    await this.db.transaction(async (client) => {
+      const currentApplication = await client.query(
+        `SELECT sasapay_account_status
+         FROM customer_applications
+         WHERE id = $1
+         FOR UPDATE`,
+        [application.id],
+      );
+      if (currentApplication.rows[0]?.sasapay_account_status !== 'AWAITING_APPROVAL') {
+        return;
+      }
+
+      const updatedApplication = await client.query(
+        `UPDATE customer_applications
+         SET sasapay_account_status = $1,
+             kyc_status = CASE $1
+               WHEN 'ACTIVE' THEN 'approved'
+               WHEN 'AWAITING_KYC_UPLOAD' THEN 'requires_kyc_upload'
+               WHEN 'AWAITING_APPROVAL' THEN 'pending'
+               WHEN 'REJECTED' THEN 'pending'
+               ELSE kyc_status
+             END,
+             kyc_verified_at = CASE WHEN $1 = 'ACTIVE' THEN NOW() ELSE kyc_verified_at END,
+             approved_at = CASE WHEN $1 = 'ACTIVE' THEN COALESCE(approved_at, NOW()) ELSE approved_at END,
+             rejection_reason = CASE
+               WHEN $1 = 'REJECTED' THEN $2
+               WHEN $1 = 'ACTIVE' THEN NULL
+               ELSE rejection_reason
+             END,
+             reviewer_notes = CASE WHEN $1 = 'REJECTED' THEN NULL ELSE reviewer_notes END,
+             reviewed_by = CASE WHEN $1 = 'REJECTED' THEN NULL ELSE reviewed_by END,
+             reviewed_at = CASE WHEN $1 = 'REJECTED' THEN NULL ELSE reviewed_at END,
+             updated_at = NOW()
+         WHERE id = $3
+           AND sasapay_account_status = 'AWAITING_APPROVAL'
+         RETURNING id`,
+        [returnedStatus, rejectionReason, application.id],
+      );
+      if (!updatedApplication.rows.length) return;
+
+      if (returnedStatus === 'ACTIVE' || returnedStatus === 'REJECTED') {
+        const submissionStatus = returnedStatus === 'ACTIVE' ? 'psp_approved' : 'psp_rejected';
+        await client.query(
+          `UPDATE customer_applicant_details
+           SET sasapay_submission_status = $1,
+               sasapay_psp_status = $2,
+               sasapay_psp_reason = $3,
+               sasapay_result_at = NOW(),
+               review_status = CASE WHEN $1 = 'psp_rejected' THEN 'pending' ELSE review_status END,
+               review_decision = CASE WHEN $1 = 'psp_rejected' THEN NULL ELSE review_decision END,
+               reviewed_by = CASE WHEN $1 = 'psp_rejected' THEN NULL ELSE reviewed_by END,
+               reviewed_at = CASE WHEN $1 = 'psp_rejected' THEN NULL ELSE reviewed_at END,
+               review_reason = CASE WHEN $1 = 'psp_rejected' THEN NULL ELSE review_reason END,
+               updated_at = NOW()
+           WHERE id = (
+             SELECT id
+             FROM customer_applicant_details
+             WHERE customer_application_id = $4
+               AND application_type = 'sasapay_kyc'
+             ORDER BY created_at DESC, id DESC
+             LIMIT 1
+           )
+             AND application_type = 'sasapay_kyc'`,
+          [
+            submissionStatus,
+            returnedStatus,
+            rejectionReason,
+            application.id,
+          ],
+        );
+      }
+
+      if (returnedStatus === 'ACTIVE') {
+        await client.query(
+          `UPDATE customer_wallets
+           SET status = 'active',
+               is_locked = FALSE,
+               lock_reason = NULL,
+               locked_by = NULL,
+               locked_at = NULL,
+               updated_at = NOW()
+           WHERE customer_id = $1
+             AND account_number = $2`,
+          [customerId, application.sasapay_account_number],
+        );
+      }
+    });
   }
 
   private getStatusMessage(

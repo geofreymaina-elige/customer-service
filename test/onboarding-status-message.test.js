@@ -39,7 +39,7 @@ function createWalletService({
       : null,
   };
 
-  const statusService = new OnboardingStatusService(database, new MessageService(), kycService);
+  const statusService = new OnboardingStatusService(database, new MessageService(), kycService, {});
   return new WalletService(database, new MessageService(), {}, {}, statusService);
 }
 
@@ -80,14 +80,106 @@ function createNextActionWalletService({
       if (sql.includes('FROM jobs')) return otpJob;
       return null;
     },
+    transaction: async (callback) => callback({
+      query: async (sql) => {
+        if (sql.includes('SELECT sasapay_account_status')) {
+          return { rows: [{ sasapay_account_status: application?.sasapay_account_status }] };
+        }
+        return { rows: [{ id: application?.id || 1 }] };
+      },
+    }),
   };
   const kycService = {
     ensureSystemCase,
     getCurrentStatus: async () => kycStatus ? { status: kycStatus, requiredDocuments } : null,
   };
 
-  const statusService = new OnboardingStatusService(database, new MessageService(), kycService);
+  const statusService = new OnboardingStatusService(
+    database,
+    new MessageService(),
+    kycService,
+    {
+      getCustomerDetails: async () => ({
+        status: true,
+        data: { profile: { account_status: 'AWAITING_APPROVAL' } },
+      }),
+    },
+  );
   return new WalletService(database, new MessageService(), {}, {}, statusService);
+}
+
+function createSasaPayStatusReconciliationService(returnedAccountStatus, initialAccountStatus = 'AWAITING_APPROVAL') {
+  const state = {
+    application: {
+      id: 21,
+      kyc_status: 'pending',
+      sasapay_request_id: 'request-1',
+      sasapay_account_number: '2130019',
+      sasapay_account_status: initialAccountStatus,
+      country_code: '254',
+    },
+    wallet: {
+      uuid: 'wallet-id',
+      account_number: '2130019',
+      currency: 'KES',
+      status: 'locked',
+      created_at: '2026-12-18T00:00:00Z',
+    },
+    submissionStatus: 'awaiting_psp_result',
+  };
+  const queries = [];
+  let customerDetailsCalls = 0;
+  const database = {
+    queryOne: async (sql) => {
+      if (sql.includes('SELECT ca.id, ca.kyc_status')) return { ...state.application };
+      if (sql.includes('FROM customer_wallets')) return { ...state.wallet };
+      if (sql.includes('AS kyc_source')) return null;
+      return null;
+    },
+    transaction: async (callback) => callback({
+      query: async (sql, params) => {
+        queries.push({ sql, params });
+        if (sql.includes('SELECT sasapay_account_status')) {
+          return { rows: [{ sasapay_account_status: state.application.sasapay_account_status }] };
+        }
+        if (sql.includes('UPDATE customer_applications')) {
+          state.application.sasapay_account_status = params[0];
+          state.application.kyc_status = params[0] === 'ACTIVE' ? 'approved'
+            : params[0] === 'AWAITING_KYC_UPLOAD' ? 'requires_kyc_upload'
+              : 'pending';
+          return { rows: [{ id: state.application.id }] };
+        }
+        if (sql.includes('UPDATE customer_applicant_details')) {
+          state.submissionStatus = params[0];
+          return { rows: [] };
+        }
+        if (sql.includes('UPDATE customer_wallets')) {
+          state.wallet.status = 'active';
+          return { rows: [] };
+        }
+        return { rows: [] };
+      },
+    }),
+  };
+  const sasaPayWaas = {
+    getCustomerDetails: async (...args) => {
+      customerDetailsCalls += 1;
+      state.customerDetailsArgs = args;
+      return {
+        status: true,
+        message: 'Client profile',
+        data: { profile: { account_status: returnedAccountStatus } },
+      };
+    },
+  };
+  const statusService = new OnboardingStatusService(
+    database,
+    new MessageService(),
+    { getCurrentStatus: async () => null },
+    sasaPayWaas,
+  );
+
+  return { statusService, state, queries, get customerDetailsCalls() { return customerDetailsCalls; } };
 }
 
 for (const scenario of [
@@ -191,9 +283,46 @@ test('onboarding status endpoint returns the summary as a top-level message', as
   });
 });
 
+test('onboarding status reconciles an awaiting SasaPay approval to an active wallet', async () => {
+  const fixture = createSasaPayStatusReconciliationService('ACTIVE');
+
+  const result = await fixture.statusService.getStatus(8);
+
+  assert.equal(fixture.customerDetailsCalls, 1);
+  assert.deepEqual(fixture.state.customerDetailsArgs, ['2130019', '254']);
+  assert.equal(fixture.state.application.sasapay_account_status, 'ACTIVE');
+  assert.equal(fixture.state.application.kyc_status, 'approved');
+  assert.equal(fixture.state.submissionStatus, 'psp_approved');
+  assert.equal(fixture.state.wallet.status, 'active');
+  assert.equal(result.applicationStatus, 'approved');
+  assert.equal(result.wallet.status, 'active');
+});
+
+test('onboarding status reconciles a SasaPay rejection without activating the wallet', async () => {
+  const fixture = createSasaPayStatusReconciliationService('REJECTED');
+
+  const result = await fixture.statusService.getStatus(8);
+
+  assert.equal(fixture.customerDetailsCalls, 1);
+  assert.equal(fixture.state.application.sasapay_account_status, 'REJECTED');
+  assert.equal(fixture.state.application.kyc_status, 'pending');
+  assert.equal(fixture.state.submissionStatus, 'psp_rejected');
+  assert.equal(fixture.state.wallet.status, 'locked');
+  assert.equal(result.applicationStatus, 'pending');
+});
+
+test('onboarding status does not call SasaPay unless the account is awaiting approval', async () => {
+  const fixture = createSasaPayStatusReconciliationService('ACTIVE', 'ACTIVE');
+
+  await fixture.statusService.getStatus(8);
+
+  assert.equal(fixture.customerDetailsCalls, 0);
+  assert.equal(fixture.queries.length, 0);
+});
+
 test('missing local customer returns registration instructions instead of a not-found error', async () => {
   const database = { queryOne: async () => null };
-  const statusService = new OnboardingStatusService(database, new MessageService(), {});
+  const statusService = new OnboardingStatusService(database, new MessageService(), {}, {});
   const service = new WalletService(
     database,
     new MessageService(),
