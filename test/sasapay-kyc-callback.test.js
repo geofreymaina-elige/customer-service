@@ -314,9 +314,11 @@ test('KYC controller returns 201 for an already-uploaded image', async () => {
 
 test('SasaPay rejection callback moves the customer application to pending admin review', async () => {
   const updates = [];
+  const callbackOrder = [];
   const controller = Object.create(OnboardingController.prototype);
-  controller.verifySasaPayCallback = () => {};
+  controller.verifySasaPayCallback = () => { callbackOrder.push('verify'); };
   controller.logger = { log: () => {} };
+  controller.sasaPayLogger = { logCallback: () => { callbackOrder.push('file-log'); } };
   controller.db = {
     queryOne: async (sql) => {
       if (sql.includes('FROM customer_applications')) return { id: 21, customer_id: 8 };
@@ -324,6 +326,7 @@ test('SasaPay rejection callback moves the customer application to pending admin
       throw new Error(`Unexpected query: ${sql}`);
     },
     query: async (sql, params) => {
+      callbackOrder.push('database');
       updates.push({ sql, params });
       return sql.includes('INSERT INTO sasapay_kyc_callback_receipts')
         ? { rows: [{ id: 45 }] }
@@ -347,6 +350,28 @@ test('SasaPay rejection callback moves the customer application to pending admin
   assert.ok(applicationUpdate.sql.includes("kyc_status = CASE WHEN $1 = 'REJECTED' THEN 'pending'"));
   assert.deepEqual(applicationUpdate.params, ['REJECTED', 21, null]);
   assert.ok(updates.some(({ sql }) => sql.includes('INSERT INTO sasapay_kyc_callback_receipts')));
+  assert.equal(callbackOrder[0], 'file-log');
+  assert.ok(callbackOrder.indexOf('verify') < callbackOrder.indexOf('database'));
+});
+
+test('SasaPay callback is file-logged before verification rejects it', async () => {
+  const callbackOrder = [];
+  const controller = Object.create(OnboardingController.prototype);
+  controller.sasaPayLogger = { logCallback: () => { callbackOrder.push('file-log'); } };
+  controller.verifySasaPayCallback = () => {
+    callbackOrder.push('verify');
+    throw new Error('Invalid callback signature.');
+  };
+
+  await assert.rejects(
+    controller.handleSasaPayCallback(
+      { account_number: '1881181', account_status: 'APPROVED' },
+      { socket: {}, ip: '127.0.0.1' },
+    ),
+    /Invalid callback signature/,
+  );
+
+  assert.deepEqual(callbackOrder, ['file-log', 'verify']);
 });
 
 test('SasaPay rejection callback does not notify the customer before admin review', async () => {
@@ -371,6 +396,7 @@ test('SasaPay rejection callback does not notify the customer before admin revie
     sendWalletOnboardingNotification: async () => { customerNotifications += 1; },
   };
   controller.logger = { log: () => {} };
+  controller.sasaPayLogger = { logCallback: () => {} };
 
   await controller.handleSasaPayCallback(
     { account_number: '1881181', account_status: 'REJECTED' },

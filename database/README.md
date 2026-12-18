@@ -193,6 +193,9 @@ are added by migrations `005_sasapay_kyc_callback_receipts.sql`,
 `public.sasapay_submitted_onboarding_applications_v` view for a lean listing of SasaPay onboarding
 applications with submission evidence (a submission timestamp, SasaPay request ID, or a
 submitted-or-later KYC workflow status).
+Migration `009_sasapay_kyc_submission_failed_event.sql` adds the submission-failed timeline event.
+Migration `010_sasapay_kyc_audit_event_constraint.sql` removes the rigid audit-event check
+constraint so new callback and PSP upload event names do not interrupt submissions.
 
 Query the view with an explicit order; it returns one row per applicant-detail record and repeats
 the latest onboarding job for that customer where applicable:

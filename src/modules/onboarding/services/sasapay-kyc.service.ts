@@ -732,13 +732,6 @@ export class SasaPayKycService {
     );
     if (!application) return { processed: false, submissionId: null };
 
-    // Log the callback using dedicated SasaPay logger
-    this.sasaPayLogger.logCallback(callbackPayload, customerId, application.id, {
-      callbackStatus,
-      reason,
-      signedPaymentReference,
-    });
-
     const relevantFields = [
       'sasapay_transaction_code', 'transactionCode', 'merchantCode', 'merchant_code',
       'accountNumber', 'account_number', 'accountStatus', 'account_status',

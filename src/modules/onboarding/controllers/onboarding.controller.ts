@@ -28,6 +28,7 @@ import { DatabaseService } from '../../../core/database/database.service';
 import { JobService } from '../../../core/jobs/job.service';
 import { CurrentUser, AuthenticatedUser } from '../../../core/auth/current-user.decorator';
 import { Public } from '../../../core/auth/public.decorator';
+import { SasaPayLogger } from '../../../core/logging/sasapay-logger.service';
 import { Logger } from '@nestjs/common';
 
 @Controller('')
@@ -47,6 +48,7 @@ export class OnboardingController {
     private readonly config: ConfigService,
     private readonly jwtService: SecureJwtService,
     private readonly notifications: KafkaNotificationService,
+    private readonly sasaPayLogger: SasaPayLogger,
   ) {}
 
   /**
@@ -678,6 +680,7 @@ Success indicates wallet activation is being processed. Customer should wait bri
     @Body() dto: SasaPayOnboardingCallbackDto,
     @Req() req: Request,
   ) {
+    this.sasaPayLogger.logCallback(dto);
     const callbackPayload = dto as SasaPayOnboardingCallbackDto & Record<string, unknown>;
     this.verifySasaPayCallback(req, dto);
     const callbackAccountNumber = this.callbackValue(callbackPayload, 'account_number', 'accountNumber');
